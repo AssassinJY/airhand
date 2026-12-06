@@ -272,12 +272,11 @@ impl Job {
         }
         refresh();
         let message = match result {
-            Ok(Some((n, 0))) => tr!("已接收 {n} 项。", "Received {n} item(s)."),
+            Ok(Some((_, 0))) | Ok(None) => return,
             Ok(Some((n, skipped))) => tr!(
                 "已接收 {n} 项，跳过了 {skipped} 个链接或不支持的项目。",
                 "Received {n} item(s). Skipped {skipped} links or unsupported entries."
             ),
-            Ok(None) => return,
             Err(e) => tr!(
                 "接收文件失败。\n{e:#}",
                 "Could not receive the files.\n{e:#}"
