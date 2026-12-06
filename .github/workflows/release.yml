@@ -36,10 +36,12 @@
 # 合成多平台镜像、打上标签。用的是 GITHUB_TOKEN，不用另外配置 Secret。
 # 包第一次推送后默认是私有的：在仓库首页 Packages → 包 → Package settings → Change visibility 改成 Public（两个包各改一次），
 # 别人才能不登录直接 docker pull。
-name: Release
+name: Client builds and releases
 
 on:
+  workflow_dispatch:
   push:
+    branches: [main]
     tags:
       - "v0.4.1-sun.*"
 
@@ -51,7 +53,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
+  AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER || '127.0.0.1:4433' }}
   AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
   # 自动更新从这个仓库的 Releases 取新版本（见文件开头）
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
@@ -69,13 +71,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      version: ${{ steps.meta.outputs.version }}
+      version: ${{ steps.meta.outputs.version || steps.client.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       registry: ${{ steps.meta.outputs.registry }}
     steps:
       - uses: actions/checkout@v6
 
+      - name: Read client build version
+        if: github.ref_type != 'tag'
+        id: client
+        run: echo "version=$(node -p 'require("./client/package.json").version')" >> "$GITHUB_OUTPUT"
+
       - name: Parse tag, check variables
+        if: github.ref_type == 'tag'
+        env:
+          AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
         id: meta
         run: |
           tag="$GITHUB_REF_NAME"
@@ -169,6 +179,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    if: github.ref_type == 'tag'
     name: Linux ${{ matrix.arch }}
     needs: prepare
     strategy:
@@ -421,6 +432,7 @@ jobs:
   # ───────────── 中转服务器 ─────────────
 
   server-linux:
+    if: github.ref_type == 'tag'
     name: Server linux-${{ matrix.arch }}
     needs: prepare
     strategy:
@@ -466,6 +478,7 @@ jobs:
           if-no-files-found: error
 
   server-windows:
+    if: github.ref_type == 'tag'
     name: Server windows-x64
     needs: prepare
     runs-on: windows-latest
@@ -500,6 +513,7 @@ jobs:
 
   # 每个镜像、每个平台在原生机器上编译，只按摘要推送（不打标签）；摘要交给 Publish 合成多平台镜像、打标签（见文件开头）
   docker:
+    if: github.ref_type == 'tag'
     name: Docker ${{ matrix.image }} ${{ matrix.arch }}
     needs: prepare
     strategy:
@@ -577,6 +591,7 @@ jobs:
   # ───────────── 发布 ─────────────
 
   release:
+    if: github.ref_type == 'tag'
     name: Publish
     needs: [prepare, windows, linux, macos, android, ios, server-linux, server-windows, docker]
     runs-on: ubuntu-latest
