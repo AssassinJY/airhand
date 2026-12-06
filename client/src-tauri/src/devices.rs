@@ -73,6 +73,8 @@ pub struct Device {
     #[serde(default)]
     pub mouse: Option<String>,
     #[serde(default)]
+    pub mac_modifiers: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
     pub swap_ctrl_command: bool,
     #[serde(default)]
     pub privacy: bool,
@@ -178,6 +180,13 @@ fn from_table(t: &Table) -> Option<Device> {
             .and_then(Item::as_str)
             .and_then(mouse_mode)
             .map(Into::into),
+        mac_modifiers: t.get("mac_modifiers").and_then(Item::as_table_like).map(|table| {
+            let keys = ["Meta", "Alt", "Control"];
+            keys.iter().filter_map(|key| {
+                let target = table.get(key)?.as_str()?;
+                keys.contains(&target).then(|| (key.to_string(), target.to_string()))
+            }).collect()
+        }),
         privacy: t.get("privacy").and_then(Item::as_bool) == Some(true),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
         host_key: t.get("host_key").and_then(Item::as_str).and_then(host_key),
@@ -275,6 +284,11 @@ pub fn to_table(d: &Device) -> Option<Table> {
     }
     if d.privacy {
         t["privacy"] = toml_edit::value(true);
+    }
+    if let Some(map) = &d.mac_modifiers {
+        let mut values = toml_edit::InlineTable::new();
+        for (key, target) in map { values.insert(key, target.as_str().into()); }
+        t["mac_modifiers"] = toml_edit::value(values);
     }
     if d.swap_ctrl_command {
         t["swap_ctrl_command"] = toml_edit::value(true);
@@ -374,6 +388,7 @@ mod tests {
             }),
             mouse: Some("game".into()),
             privacy: true,
+            mac_modifiers: None,
             swap_ctrl_command: true,
             host_key: Some("ab".repeat(32)),
         }
@@ -399,6 +414,7 @@ mod tests {
     fn table_roundtrip() {
         let mut d = device("482913", 1_762_597_230_000);
         d.alias = Some("设计部".into());
+        d.mac_modifiers = Some([("Alt".into(), "Meta".into())].into());
         let t = to_table(&d).unwrap();
         assert_eq!(from_table(&t), Some(d.clone()));
         // 没有可选项的也行
@@ -409,6 +425,7 @@ mod tests {
             quality: None,
             mouse: None,
             privacy: false,
+            mac_modifiers: None,
             swap_ctrl_command: false,
             last_used: 0,
             host_key: None,

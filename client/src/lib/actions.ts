@@ -1,3 +1,4 @@
+import { IS_WINDOWS } from "./input";
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台（先确认）、全屏。
 import { api, toProblem, type QualitySettings, type SavedDevice } from "./api";
 import * as devices from "./devices";
@@ -178,6 +179,7 @@ export function rememberSession(s: RemoteSession) {
     quality: s.settings,
     hostKey: s.hostKey,
     mouse: s.mouseMode,
+    ...(IS_WINDOWS && s.hostPlatform === "mac" && { macModifiers: s.macModifiers }),
     swapCtrlCommand: s.swapCtrlCommand,
   };
   setDevices(devices.remember(store.get().devices, seen, Date.now()));
@@ -203,7 +205,7 @@ function rememberQuality(s: RemoteSession) {
 
 /** 输入偏好按设备记住（只更新已经记下的） */
 function rememberInputSettings(s: RemoteSession) {
-  setDevices(devices.patchDevice(store.get().devices, s.code, { mouse: s.mouseMode, swapCtrlCommand: s.swapCtrlCommand }));
+  setDevices(devices.patchDevice(store.get().devices, s.code, { mouse: s.mouseMode, swapCtrlCommand: s.swapCtrlCommand, ...(IS_WINDOWS && s.hostPlatform === "mac" && { macModifiers: s.macModifiers }) }));
 }
 
 export const renameDevice = (code: string, name: string) =>

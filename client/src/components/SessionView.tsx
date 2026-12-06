@@ -11,7 +11,7 @@ import {
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
-import { IS_MAC } from "../lib/input";
+import { IS_MAC, IS_WINDOWS } from "../lib/input";
 import { MODIFIER_KEYS, type Modifier } from "../lib/modifiers";
 import { LocalFiles } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
@@ -459,15 +459,16 @@ export function SessionView({ s }: { s: RemoteSession }) {
                         {t(c.label)}
                       </button>
                     ))}
-                {IS_MAC && s.hostPlatform === "windows" && (
+                {((IS_MAC && s.hostPlatform === "windows") || (IS_WINDOWS && s.hostPlatform === "mac")) && (
                   <>
                     <div className="dd-sep" />
-                    <div className="dd-title">{t("session.windowsModifiers")}</div>
+                    <div className="dd-title">{t(IS_WINDOWS ? "session.macModifiers" : "session.windowsModifiers")}</div>
                     {MODIFIER_KEYS.map(key => (
                       <label className="dd-item toggle" key={key}>
-                        <span>{{ Meta: "Command (⌘)", Alt: "Option (⌥)", Control: "Control (⌃)" }[key]}</span>
-                        <select value={windowsModifiers[key]} disabled={savingModifier} onChange={async e => {
+                        <span>{IS_WINDOWS ? { Meta: "Win", Alt: "Alt", Control: "Ctrl" }[key] : { Meta: "Command (⌘)", Alt: "Option (⌥)", Control: "Control (⌃)" }[key]}</span>
+                        <select value={(IS_WINDOWS ? s.macModifiers : windowsModifiers)[key]} disabled={savingModifier} onChange={async e => {
                           const target = e.target.value as Modifier;
+                          if (IS_WINDOWS) { s.setMacModifier(key, target); return; }
                           setSavingModifier(true);
                           try {
                             await api.saveWindowsModifier?.(key, target);
@@ -478,15 +479,15 @@ export function SessionView({ s }: { s: RemoteSession }) {
                             setSavingModifier(false);
                           }
                         }}>
-                          <option value="Meta">Win</option>
-                          <option value="Alt">Alt</option>
-                          <option value="Control">Ctrl</option>
+                          <option value="Meta">{IS_WINDOWS ? "Command (⌘)" : "Win"}</option>
+                          <option value="Alt">{IS_WINDOWS ? "Option (⌥)" : "Alt"}</option>
+                          <option value="Control">{IS_WINDOWS ? "Control (⌃)" : "Ctrl"}</option>
                         </select>
                       </label>
                     ))}
                   </>
                 )}
-                {s.hostPlatform === "mac" && (
+                {!IS_WINDOWS && s.hostPlatform === "mac" && (
                   <>
                     <div className="dd-sep" />
                     <label className="dd-item toggle">

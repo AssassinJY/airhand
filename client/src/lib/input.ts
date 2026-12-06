@@ -49,6 +49,7 @@ import { isPasteKey } from "./files.ts";
 /** 指针在网页里的位置 */
 type Point = Pick<MouseEvent, "clientX" | "clientY">;
 
+export const IS_WINDOWS = typeof navigator !== "undefined" && /^Win/.test(navigator.platform);
 export const IS_MAC = typeof navigator !== "undefined" && /Mac/.test(navigator.platform || navigator.userAgent);
 const CTRL_COMMAND_SWAP = new Map([
   ["ControlLeft", "MetaLeft"], ["MetaLeft", "ControlLeft"],

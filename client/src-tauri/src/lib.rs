@@ -30,6 +30,9 @@ mod ephemeral;
 mod fullscreen;
 #[cfg(target_os = "macos")]
 mod shortcut_capture;
+#[cfg(windows)]
+#[path = "shortcut_capture_windows.rs"]
+mod shortcut_capture;
 pub mod host;
 #[cfg(target_os = "macos")]
 mod login_item;
@@ -957,7 +960,7 @@ pub fn run() {
             set_language,
             save_windows_modifier,
             clipboard_text,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             shortcut_capture::set_shortcut_capture,
             set_fullscreen,
             window_fullscreen,
@@ -1055,7 +1058,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             if matches!(event, WindowEvent::Focused(false) | WindowEvent::Destroyed) {
                 shortcut_capture::release(window.label());
             }

@@ -5,7 +5,7 @@ plugins {
 }
 
 // 产品版本与桌面客户端一致（client/src-tauri/tauri.conf.json）；发布时 CI 按 tag 改写（.github/scripts/set-version.mjs）
-val appVersion = "0.4.1-sun.7"
+val appVersion = "0.4.1-sun.8"
 
 // 0.4.1 正式版的 Android versionCode 是 40199，fork 的每次修改在此基础上递增。
 val appVersionCode = 40199 + requireNotNull(

@@ -48,7 +48,8 @@ import * as media from "./media";
 import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
-import { IS_MAC, RemoteInput } from "./input";
+import { DEFAULT_MODIFIERS, type Modifier, type ModifierMap } from "./modifiers";
+import { IS_MAC, IS_WINDOWS, RemoteInput } from "./input";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
 import type { AvSyncStats } from "./avsync";
 import { bestCodec, codecUsable } from "./codec";
@@ -200,6 +201,7 @@ export class RemoteSession implements GamepadTarget {
   /** 画质设置变了：记进我的设备，下次用同样的画质连 */
   onSettingsChange: ((s: RemoteSession) => void) | null = null;
   /** 按设备记住的偏好，只在对方报告 mac 平台时用于输入 */
+  macModifiers: ModifierMap = { ...DEFAULT_MODIFIERS };
   swapCtrlCommand = false;
   onInputSettingsChange: ((s: RemoteSession) => void) | null = null;
 
@@ -306,7 +308,7 @@ export class RemoteSession implements GamepadTarget {
   constructor(
     code: string,
     settings: QualitySettings,
-    saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand" | "privacy">,
+    saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand" | "macModifiers" | "privacy">,
     pairing?: string | null,
   ) {
     this.code = code;
@@ -343,6 +345,7 @@ export class RemoteSession implements GamepadTarget {
     this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
     this.privacyWanted = saved?.privacy ?? false;
     this.swapCtrlCommand = saved?.swapCtrlCommand ?? false;
+    this.macModifiers = { ...(this.swapCtrlCommand ? { Meta: "Control", Alt: "Alt", Control: "Meta" } as const : DEFAULT_MODIFIERS), ...saved?.macModifiers };
     // 这台电脑上次用的鼠标模式（不算换：不用告诉谁）。之后用户换了（菜单、快捷键）：告诉对方画不画光标、记下来
     this.input.setMode(saved?.mouse ?? "auto", false);
     this.audio.onClock = (hostUs, localMs, appliedMs) => this.view.audioClock(hostUs, localMs, appliedMs);
@@ -372,12 +375,13 @@ export class RemoteSession implements GamepadTarget {
       this.applyCursor();
       this.emit();
     };
-    if (IS_MAC && api.setShortcutCapture) {
+    if ((IS_MAC || IS_WINDOWS) && api.setShortcutCapture) {
       input.onShortcutCapture = on => {
         void api.setShortcutCapture!(label, on).catch(console.error);
       };
     }
-    input.getModifierMap = () => IS_MAC && this.hostPlatform === "windows" ? store.get().windowsModifiers : undefined;
+    input.getModifierMap = () => IS_MAC && this.hostPlatform === "windows" ? store.get().windowsModifiers :
+      IS_WINDOWS && this.hostPlatform === "mac" ? this.macModifiers : undefined;
     input.shouldSwapCtrlCommand = () => this.hostPlatform === "mac" && this.swapCtrlCommand;
     // 让对方"释放所有按键"时它也把手柄放回了原位：之后重新发一遍手柄现在的样子（按着不动的也得告诉它）
     input.onReleaseAll = () => {
@@ -1708,6 +1712,12 @@ export class RemoteSession implements GamepadTarget {
       }
     }
     if (piece) this.enqueue([{ type: "text", text: piece }], true);
+  }
+
+  setMacModifier(source: Modifier, target: Modifier) {
+    this.macModifiers = { ...this.macModifiers, [source]: target };
+    this.onInputSettingsChange?.(this);
+    this.emit();
   }
 
   setSwapCtrlCommand(enabled: boolean) {

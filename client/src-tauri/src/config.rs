@@ -2065,6 +2065,7 @@ mod tests {
             quality: None,
             mouse: None,
             privacy: false,
+            mac_modifiers: None,
             swap_ctrl_command: false,
             host_key: None,
         }
