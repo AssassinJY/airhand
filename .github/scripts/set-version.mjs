@@ -23,7 +23,7 @@ for (const file of ["Cargo.toml", "crates/airhand-link/Cargo.toml", "crates/airh
 }
 for (const file of ["Cargo.lock", "client/src-tauri/Cargo.lock", "android/native/Cargo.lock",
   "ios/native/Cargo.lock", "web/Cargo.lock"]) {
-  update(file, /^(name = "airhand(?:-[^"]+)?"\r?\nversion = ")[^"]+/gm, version);
+  update(file, /^(name = "airhand(?:-(?:server|web|link|proto|mobile|android|ios))?"\r?\nversion = ")[^"]+/gm, version);
 }
 for (const file of ["client/package.json", "client/src-tauri/tauri.conf.json"]) {
   update(file, /^(  "version": ")[^"]+/m, version);
