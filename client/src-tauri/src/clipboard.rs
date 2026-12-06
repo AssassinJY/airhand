@@ -2,7 +2,7 @@
 //!
 //! * 检测到变化后才读取内容：Windows 用 `GetClipboardSequenceNumber`，Linux 用 XFIXES 的
 //!   选择所有者变化通知，macOS 用 `NSPasteboard.changeCount`（都不需要读取内容，几乎零开销）；
-//! * 记录"双方已一致"的内容哈希，抑制回声（A 写入 B → B 检测到变化 → 又发回 A）；
+//! * 记录"双方已一致"的文本哈希，抑制回声（A 写入 B → B 检测到变化 → 又发回 A）；
 //! * 对方复制的文件由 [`crate::clipfiles`] 放进本机剪贴板；本机剪贴板里是自己放的那些时不算本机复制了文件；
 //! * Windows 服务里的被控端（SYSTEM）看不到资源管理器复制的文件（剪贴板里只看得到文字），复制了哪些文件请托盘读
 //!   （见 `winsvc::clip`）。
@@ -74,18 +74,6 @@ fn hash(s: &str) -> u64 {
     s.hash(&mut h);
     // 0 保留为"未同步"
     h.finish() | 1
-}
-
-fn hash_clip(c: &Clip) -> u64 {
-    match c {
-        Clip::Text(t) => hash(t),
-        Clip::Files(paths) => {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            "files".hash(&mut h);
-            paths.hash(&mut h);
-            h.finish() | 1
-        }
-    }
 }
 
 /// 剪贴板里复制的文件（没有时为 `None`）。Windows 服务里的被控端请托盘以登录的用户的身份读（见模块说明）；
@@ -416,11 +404,22 @@ impl ClipSync {
         }
         self.last_seq = seq;
         let clip = clip?;
-        let h = hash_clip(&clip);
-        if self.synced.swap(h, Ordering::AcqRel) == h {
-            return None;
+        self.local_change(&clip).then(|| (*clip).clone())
+    }
+
+    fn local_change(&self, clip: &Clip) -> bool {
+        match clip {
+            Clip::Text(text) => {
+                let hash = hash(text);
+                self.synced.swap(hash, Ordering::AcqRel) != hash
+            }
+            Clip::Files(_) => {
+                // 新的剪贴板序号就是一次新的复制。同一组路径的文件可能已改变，
+                // 必须重新公告元数据，不能继续用上一次的文件清单。
+                self.synced.store(0, Ordering::Release);
+                true
+            }
         }
-        Some((*clip).clone())
     }
 
     /// 对方复制了文件：放进本机剪贴板（粘贴时才传，见 [`crate::clipfiles`]）
@@ -479,6 +478,22 @@ impl Drop for ClipSync {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn copying_the_same_paths_again_announces_a_new_file_offer() {
+        let sync = ClipSync {
+            last_seq: 0,
+            synced: Arc::new(AtomicU64::new(0)),
+            applied: Mutex::new(None),
+        };
+        let text = Clip::Text("text".into());
+        let files = Clip::Files(vec!["notes.txt".into()]);
+        assert!(sync.local_change(&text));
+        assert!(!sync.local_change(&text));
+        assert!(sync.local_change(&files));
+        assert!(sync.local_change(&files));
+        assert!(sync.local_change(&text));
+    }
 
     #[tokio::test]
     async fn stalled_clipboard_read_is_shared_and_never_blocks_polling() {
