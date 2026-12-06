@@ -79,7 +79,10 @@ interface State {
   localCursor: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
+  windowsModifiers: ModifierMap;
 }
+
+import { readModifiers, type Modifier, type ModifierMap } from "./modifiers";
 
 const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
@@ -151,6 +154,7 @@ let state: State = {
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
+  windowsModifiers: readModifiers(),
 };
 
 const listeners = new Set<() => void>();
@@ -249,6 +253,11 @@ export const store = {
     for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },
   /** 滚屏方式：记下来，下一次移动指针时生效 */
+  setWindowsModifier: (source: Modifier, target: Modifier) => {
+    const windowsModifiers = { ...state.windowsModifiers, [source]: target };
+    if (!("__AIRHAND_WINDOWS_MODIFIERS__" in globalThis)) saveLocal("airhand.windowsModifiers", JSON.stringify(windowsModifiers));
+    set({ windowsModifiers });
+  },
   setScrollStyle: (scrollStyle: ScrollStyle) => {
     if (scrollStyle === state.scrollStyle) return;
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);

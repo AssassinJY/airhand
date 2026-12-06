@@ -42,13 +42,14 @@
 //
 // 画面可能在主窗口打开的弹出窗口里（一个显示器单独一个窗口，见 popout.ts）：那里的画面另有一个 RemoteInput。
 // 指针锁定、设备像素比例都按画面所在的窗口算（element.ownerDocument），不是主窗口的。
+import type { Modifier, ModifierMap } from "./modifiers";
 import type { InputEvent, MouseButton, MouseMode } from "./api";
 import { isPasteKey } from "./files.ts";
 
 /** 指针在网页里的位置 */
 type Point = Pick<MouseEvent, "clientX" | "clientY">;
 
-const IS_MAC = typeof navigator !== "undefined" && /Mac/.test(navigator.platform || navigator.userAgent);
+export const IS_MAC = typeof navigator !== "undefined" && /Mac/.test(navigator.platform || navigator.userAgent);
 const CTRL_COMMAND_SWAP = new Map([
   ["ControlLeft", "MetaLeft"], ["MetaLeft", "ControlLeft"],
   ["ControlRight", "MetaRight"], ["MetaRight", "ControlRight"],
@@ -117,8 +118,14 @@ export class RemoteInput {
   private pressed = new Set<string>();
   shouldSwapCtrlCommand: (() => boolean) | null = null;
   /** 一组按键全部松开前沿用按下时的映射，避免切换开关后松开了另一个键 */
+  getModifierMap?: () => ModifierMap | undefined;
+  private chordMap?: ModifierMap;
   private swapForChord = false;
   private outgoingCode(code: string) {
+    if (this.chordMap) {
+      const match = /^(Meta|Alt|Control)(Left|Right)$/.exec(code);
+      if (match) return this.chordMap[match[1] as Modifier] + match[2];
+    }
     return this.swapForChord ? CTRL_COMMAND_SWAP.get(code) ?? code : code;
   }
   /** 按着的鼠标键（PointerEvent.buttons 的位） */
@@ -177,10 +184,28 @@ export class RemoteInput {
     this.bind();
   }
 
+  onShortcutCapture?: (on: boolean) => void;
+  private capturing = false;
+
+  private capture(on: boolean) {
+    if (!this.onShortcutCapture || this.capturing === on) return;
+    this.capturing = on;
+    if (on) this.focus();
+    else {
+      const keys = new Set([...this.pressed].map(key => this.outgoingCode(key)));
+      this.enqueue([...keys].map(code => ({ type: "key", code, down: false })), true);
+      this.pressed.clear();
+      this.swallowed.clear();
+      this.cancelEscHold();
+    }
+    this.onShortcutCapture(on);
+  }
+
   get interactive() { return this._interactive; }
   set interactive(v: boolean) {
     this._interactive = v;
     if (!v) {
+      this.capture(false);
       this.cancelEscHold();
       this.unlock();
       this.swallowing = false;
@@ -245,6 +270,7 @@ export class RemoteInput {
   }
 
   reset() {
+    this.capture(false);
     this.generation++;
     clearTimeout(this.timer);
     this.timer = undefined;
@@ -509,9 +535,18 @@ export class RemoteInput {
         this.onModeChange?.();
       }, { signal });
     }
-    on("pointermove", e => { if (this._interactive) this.pointer(e, false, true); });
+    const updateCapture = (e: PointerEvent) => {
+      if (!this.onShortcutCapture || !this._interactive || !doc) return;
+      const hit = doc.elementFromPoint(e.clientX, e.clientY);
+      this.capture(this.connected() && doc.hasFocus() && (this.locked ||
+        !!(hit?.matches(".remote-canvas") && c.contains(hit))));
+    };
+    on("pointerover", updateCapture);
+    on("pointerleave", () => { if (!this.locked) this.capture(false); });
+    on("pointermove", e => { updateCapture(e); if (this._interactive) this.pointer(e, false, true); });
     on("pointerdown", e => {
       if (!this._interactive) return;
+      updateCapture(e);
       e.preventDefault(); this.focus();
       // 游戏模式没锁定：这一下只是锁定，从按下到松开都不发给对方（游戏里点一下可能就是开枪、选中东西）
       if (this.gamePaused) {
@@ -553,14 +588,17 @@ export class RemoteInput {
     }, { passive: false });
     on("paste", e => { if (this._interactive) this.onPaste?.(e); });
     on("keydown", e => {
-      if (!this._interactive) return;
+      if (!this._interactive || (this.onShortcutCapture && !this.capturing)) return;
       // 粘贴键：不拦住浏览器，它接着触发 paste 事件（见 onPaste）；这个键放到它后面发
       const paste = this.onPaste !== null && !e.repeat && isPasteKey(e);
       if (!paste) e.preventDefault();
       e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
-      if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
+      if (!this.pressed.size) {
+        this.chordMap = this.getModifierMap?.();
+        this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
+      }
       if (paste) {
         this.pressed.add(code);
         setTimeout(() => this.enqueue([{ type: "key", code, down: true }], true), 0);
@@ -578,11 +616,13 @@ export class RemoteInput {
       }
       if (IS_MAC && code === "CapsLock") return this.tapCaps();
       if (e.repeat && !this.pressed.has(code)) return;
+      const alreadyHeld = this.heldByOtherKey(code);
       this.pressed.add(code);
+      if (alreadyHeld) return;
       this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
     });
     on("keyup", e => {
-      if (!this._interactive) return;
+      if (!this._interactive || (this.onShortcutCapture && !this.capturing)) return;
       e.preventDefault(); e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
@@ -598,10 +638,20 @@ export class RemoteInput {
           events.push({ type: "key", code: held, down: false });
         }
       }
-      events.push({ type: "key", code: this.outgoingCode(code), down: false });
+      if (!this.heldByOtherKey(code)) events.push({ type: "key", code: this.outgoingCode(code), down: false });
       this.enqueue(events, true);
     });
-    on("blur", () => { this.cancelEscHold(); this.releaseAll(); });
+    doc?.defaultView?.addEventListener("blur", () => this.capture(false), { signal });
+    on("blur", () => { this.capture(false); this.cancelEscHold(); this.releaseAll(); });
+  }
+
+  private heldByOtherKey(code: string) {
+    if (!this.chordMap || !MODIFIERS.has(code)) return false;
+    const remote = this.outgoingCode(code);
+    for (const held of this.pressed) {
+      if (held !== code && this.outgoingCode(held) === remote) return true;
+    }
+    return false;
   }
 
   private tapCaps() {

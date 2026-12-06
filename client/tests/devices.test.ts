@@ -48,6 +48,17 @@ test("鼠标模式按设备记住：连上时记下、换了就更新，这次�
   assert.equal(patchDevice(list, "111111", { mouse: "game" }), list);
 });
 
+test("手动开关防窥后，新会话保留这台设备的选择", () => {
+  let list = remember([], seen("482913"), 1);
+  list = remember(list, seen("731205"), 2);
+  for (const privacy of [true, false]) {
+    list = patchDevice(list, "482913", { privacy });
+    list = remember(list, seen("482913"), 3);
+    assert.equal(list[0].privacy, privacy);
+    assert.equal(list[1].privacy, false);
+  }
+});
+
 test("Ctrl / Command 互换只记在选中的设备，重连保留，也能关掉", () => {
   let list = remember([], seen("482913"), 1);
   list = remember(list, seen("731205"), 2);

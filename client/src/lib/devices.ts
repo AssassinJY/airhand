@@ -38,6 +38,7 @@ export function remember(
     resume: seen.resume ?? old?.resume ?? null,
     lastUsed: now,
     quality: seen.quality ?? old?.quality ?? null,
+    privacy: old?.privacy ?? false,
     mouse: seen.mouse ?? old?.mouse ?? null,
     swapCtrlCommand: seen.swapCtrlCommand ?? old?.swapCtrlCommand ?? false,
     // 对方的公钥：连上时确认过的（第一次连上、或者用户信任了新的身份）代替旧的
@@ -50,7 +51,7 @@ export function remember(
 export function patchDevice(
   list: SavedDevice[],
   code: string,
-  patch: Partial<Pick<SavedDevice, "alias" | "quality" | "mouse" | "swapCtrlCommand">>,
+  patch: Partial<Pick<SavedDevice, "alias" | "quality" | "mouse" | "swapCtrlCommand" | "privacy">>,
 ) {
   if (!list.some((d) => d.code === code)) return list;
   return list.map((d) => (d.code === code ? { ...d, ...patch } : d));

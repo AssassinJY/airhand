@@ -48,7 +48,7 @@ import * as media from "./media";
 import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
-import { RemoteInput } from "./input";
+import { IS_MAC, RemoteInput } from "./input";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
 import type { AvSyncStats } from "./avsync";
 import { bestCodec, codecUsable } from "./codec";
@@ -178,6 +178,7 @@ export class RemoteSession implements GamepadTarget {
   privacyDetail: string | null = null;
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
   privacyWanted = false;
+  onPrivacyChange: ((enabled: boolean) => void) | null = null;
   /** 对方能不能接本机的手柄（hello 之后对方会说）；对方不能接（手机、版本旧）、还没说时为 null：不发手柄 */
   gamepadState: GamepadSupport | null = null;
   /** 对方插不上虚拟手柄的原因（英文技术信息） */
@@ -305,7 +306,7 @@ export class RemoteSession implements GamepadTarget {
   constructor(
     code: string,
     settings: QualitySettings,
-    saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand">,
+    saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand" | "privacy">,
     pairing?: string | null,
   ) {
     this.code = code;
@@ -340,6 +341,7 @@ export class RemoteSession implements GamepadTarget {
       },
     });
     this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
+    this.privacyWanted = saved?.privacy ?? false;
     this.swapCtrlCommand = saved?.swapCtrlCommand ?? false;
     // 这台电脑上次用的鼠标模式（不算换：不用告诉谁）。之后用户换了（菜单、快捷键）：告诉对方画不画光标、记下来
     this.input.setMode(saved?.mouse ?? "auto", false);
@@ -356,7 +358,7 @@ export class RemoteSession implements GamepadTarget {
    * 一个画面（主窗口的，或者弹出窗口的，见 popout.ts）上的鼠标键盘。`locate`：指针在第几路画面上的哪里。
    * 几个画面的鼠标模式是同一个：在哪个画面上换了（快捷键），别的也跟着换
    */
-  private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number }) {
+  private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number }, label = "main") {
     const input = new RemoteInput(
       screen,
       () => this.sid !== null && !this.disposed,
@@ -370,6 +372,12 @@ export class RemoteSession implements GamepadTarget {
       this.applyCursor();
       this.emit();
     };
+    if (IS_MAC && api.setShortcutCapture) {
+      input.onShortcutCapture = on => {
+        void api.setShortcutCapture!(label, on).catch(console.error);
+      };
+    }
+    input.getModifierMap = () => IS_MAC && this.hostPlatform === "windows" ? store.get().windowsModifiers : undefined;
     input.shouldSwapCtrlCommand = () => this.hostPlatform === "mac" && this.swapCtrlCommand;
     // 让对方"释放所有按键"时它也把手柄放回了原位：之后重新发一遍手柄现在的样子（按着不动的也得告诉它）
     input.onReleaseAll = () => {
@@ -1337,6 +1345,7 @@ export class RemoteSession implements GamepadTarget {
    */
   setPrivacy(on: boolean) {
     this.privacyWanted = on;
+    this.onPrivacyChange?.(on);
     if (this.sid !== null && this.privacyState !== null) {
       this.command({ cmd: "privacy", sid: this.sid, on });
       this.privacyState = on ? "starting" : "off";
@@ -1547,7 +1556,7 @@ export class RemoteSession implements GamepadTarget {
 
   /** 弹出窗口准备好了：这个显示器的画面换过去，挂上鼠标键盘 */
   private attachPopout(name: string, popout: Popout) {
-    const input = this.newInput(popout.screen, (x, y) => this.locatePopout(popout, x, y));
+    const input = this.newInput(popout.screen, (x, y) => this.locatePopout(popout, x, y), popout.label);
     input.setMode(this.input.mode, false);
     input.setRemoteCursorHidden(!this.cursorVisible);
     const d: Detached = { name, popout, input };

@@ -507,3 +507,55 @@ test("长按 Esc 也能放开自动锁定（被控端光标隐藏着），点一
   assert.equal(input.locked, true);
   input.dispose();
 });
+
+test("Windows modifier mappings preserve side and hold a shared target until both keys are up", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: string[] = [];
+  const input = new RemoteInput(canvas, () => true, events => {
+    for (const e of events) if (e.type === "key") sent.push(e.code + (e.down ? "+" : "-"));
+  });
+  input.interactive = true;
+  input.getModifierMap = () => ({ Meta: "Alt", Alt: "Alt", Control: "Meta" });
+  fire("keydown", { code: "MetaRight" });
+  fire("keydown", { code: "AltRight" });
+  input.getModifierMap = () => ({ Meta: "Control", Alt: "Meta", Control: "Alt" });
+  fire("keyup", { code: "MetaRight" });
+  fire("keydown", { code: "KeyF" });
+  fire("keyup", { code: "KeyF" });
+  fire("keyup", { code: "AltRight" });
+  fire("keydown", { code: "MetaLeft" });
+  fire("keyup", { code: "MetaLeft" });
+  await Promise.resolve();
+  assert.deepEqual(sent, ["AltRight+", "KeyF+", "KeyF-", "AltRight-", "ControlLeft+", "ControlLeft-"]);
+  input.dispose();
+});
+
+test("hover captures shortcuts only over a live display and releases a held remote modifier on leave", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const display = { matches: () => true };
+  canvas.ownerDocument = {
+    elementFromPoint: () => display,
+    hasFocus: () => true,
+    addEventListener() {},
+  };
+  canvas.contains = (el: unknown) => el === display;
+  const sent: string[] = [];
+  const captures: boolean[] = [];
+  const input = new RemoteInput(canvas, () => true, events => {
+    for (const e of events) if (e.type === "key") sent.push(e.code + (e.down ? "+" : "-"));
+  });
+  input.onShortcutCapture = on => captures.push(on);
+  input.getModifierMap = () => ({ Meta: "Alt", Alt: "Meta", Control: "Control" });
+  input.interactive = true;
+  fire("pointerover", {});
+  fire("keydown", { code: "MetaLeft" });
+  fire("keydown", { code: "Tab" });
+  fire("keyup", { code: "Tab" });
+  fire("pointerleave", {});
+  fire("keydown", { code: "Tab" });
+  fire("keyup", { code: "MetaLeft" });
+  await Promise.resolve();
+  assert.deepEqual(captures, [true, false]);
+  assert.deepEqual(sent, ["AltLeft+", "Tab+", "Tab-", "AltLeft-"]);
+  input.dispose();
+});

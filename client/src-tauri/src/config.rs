@@ -876,7 +876,7 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
         put_trust(&mut doc, &server, &fp);
     }
     // 端到端加密的身份、配对码、配对过的控制端：丢了的话控制端会认为本机"身份变了"，配对过的也要重新配对
-    for key in ["host", "controller"] {
+    for key in ["host", "controller", "windows_modifiers"] {
         if let Some(item) = old.get(key).filter(|i| i.is_table()) {
             doc[key] = item.clone();
         }
@@ -1082,6 +1082,45 @@ pub fn autostart_default_pending() -> bool {
 /// 写入 `autostart`（macOS 的模板里没有，加上时带一段说明）
 fn put_autostart(doc: &mut DocumentMut, on: bool) {
     put_setting(doc, "autostart", toml_edit::value(on), autostart_note);
+}
+
+const MODIFIER_KEYS: [&str; 3] = ["Meta", "Alt", "Control"];
+
+pub fn windows_modifiers() -> std::collections::BTreeMap<String, String> {
+    let doc = read_text().and_then(|text| text.parse::<DocumentMut>().ok());
+    let mut result = std::collections::BTreeMap::new();
+    for key in MODIFIER_KEYS {
+        let target = doc
+            .as_ref()
+            .and_then(|d| d.get("windows_modifiers"))
+            .and_then(|table| table.get(key))
+            .and_then(Item::as_str)
+            .filter(|target| MODIFIER_KEYS.contains(target))
+            .unwrap_or(key);
+        result.insert(key.to_owned(), target.to_owned());
+    }
+    result
+}
+
+pub fn save_windows_modifier(source: &str, target: &str) -> Result<()> {
+    anyhow::ensure!(
+        MODIFIER_KEYS.contains(&source) && MODIFIER_KEYS.contains(&target),
+        "unknown modifier"
+    );
+    anyhow::ensure!(
+        persistent() && !FROZEN.load(std::sync::atomic::Ordering::Acquire),
+        "settings cannot be saved"
+    );
+    edit(|doc| {
+        let item = doc
+            .entry("windows_modifiers")
+            .or_insert_with(|| Item::Table(toml_edit::Table::new()));
+        let table = item
+            .as_table_like_mut()
+            .ok_or_else(|| anyhow::anyhow!("invalid windows_modifiers table"))?;
+        table.insert(source, toml_edit::value(target));
+        Ok(())
+    })
 }
 
 /// 保存选的界面语言（托盘菜单、控制台里切换的）
@@ -2025,6 +2064,7 @@ mod tests {
             last_used: 1_762_597_230_000,
             quality: None,
             mouse: None,
+            privacy: false,
             swap_ctrl_command: false,
             host_key: None,
         }
@@ -2271,6 +2311,35 @@ mod tests {
         let s = parse(&text).unwrap();
         assert!(s.autostart);
         assert_eq!(s.server, "relay.example.com:4433");
+    }
+
+    #[test]
+    fn windows_modifiers_survive_restart() {
+        const FILE: &str = "AIRHAND_TEST_MODIFIER_FILE";
+        if let Some(file) = std::env::var_os(FILE) {
+            let file = PathBuf::from(file);
+            let first_start = !file.exists();
+            TEST_PATH.with(|path| *path.borrow_mut() = Some(file));
+            if first_start {
+                assert_eq!(windows_modifiers()["Meta"], "Meta");
+                save_windows_modifier("Meta", "Alt").unwrap();
+                save_windows_modifier("Alt", "Meta").unwrap();
+            } else {
+                let saved = windows_modifiers();
+                assert_eq!(saved["Meta"], "Alt");
+                assert_eq!(saved["Alt"], "Meta");
+                assert_eq!(saved["Control"], "Control");
+            }
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join(FILE_NAME);
+        for _ in 0..2 {
+            assert!(std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "config::tests::windows_modifiers_survive_restart"])
+                .env(FILE, &file).status().unwrap().success());
+            assert!(file.is_file());
+        }
     }
 
     /// 真正的文件：

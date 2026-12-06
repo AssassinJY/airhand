@@ -76,6 +76,10 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return invoke<string>("clipboard_text");
   }
 
+  saveWindowsModifier(source: string, target: string) {
+    return invoke<void>("save_windows_modifier", { source, target });
+  }
+
   loadDevices() {
     return invoke<SavedDevice[]>("devices_load");
   }
@@ -99,6 +103,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   };
 
   // 不直接用 setFullscreen：无边框窗口全屏时还要停用拖动边缘改大小（见 src-tauri/src/fullscreen.rs）
+  setShortcutCapture(label: string, on: boolean) { return invoke<void>("set_shortcut_capture", { label, on }); }
   setWindowFullscreen(on: boolean) {
     return invoke<void>("set_fullscreen", { on });
   }

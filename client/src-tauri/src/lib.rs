@@ -28,6 +28,8 @@ mod devices;
 mod e2e;
 mod ephemeral;
 mod fullscreen;
+#[cfg(target_os = "macos")]
+mod shortcut_capture;
 pub mod host;
 #[cfg(target_os = "macos")]
 mod login_item;
@@ -275,6 +277,10 @@ fn show_console_window(app: &AppHandle) {
             .initialization_script(format!(
                 "window.__AIRHAND_LANG__ = {:?};",
                 i18n::current().code()
+            ))
+            .initialization_script(format!(
+                "window.__AIRHAND_WINDOWS_MODIFIERS__ = {};",
+                serde_json::json!(config::windows_modifiers())
             ))
             .inner_size(1360.0, 860.0)
             .min_inner_size(820.0, 560.0)
@@ -718,6 +724,11 @@ async fn set_server_config(
     server_config().await
 }
 
+#[tauri::command]
+fn save_windows_modifier(source: String, target: String) -> Result<(), Problem> {
+    config::save_windows_modifier(&source, &target).map_err(Problem::failed)
+}
+
 /// 控制台切换界面语言
 #[tauri::command]
 fn set_language(app: AppHandle, lang: Lang) {
@@ -944,7 +955,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             console_url,
             set_language,
+            save_windows_modifier,
             clipboard_text,
+            #[cfg(target_os = "macos")]
+            shortcut_capture::set_shortcut_capture,
             set_fullscreen,
             window_fullscreen,
             warp_pointer,
@@ -1041,6 +1055,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, WindowEvent::Focused(false) | WindowEvent::Destroyed) {
+                shortcut_capture::release(window.label());
+            }
             if window.label() == CONSOLE && matches!(event, WindowEvent::Destroyed) {
                 on_console_destroyed(window.app_handle());
             }

@@ -11,6 +11,8 @@ import {
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
+import { IS_MAC } from "../lib/input";
+import { MODIFIER_KEYS, type Modifier } from "../lib/modifiers";
 import { LocalFiles } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
 import { errorText, gamepadHint, noticeText, problemText, sessionStateText } from "../lib/messages";
@@ -186,6 +188,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
   // 订阅语言切换（文案直接用导入的 t）
   useT();
   useSession(s);
+  const [savingModifier, setSavingModifier] = useState(false);
+  const windowsModifiers = useStore((st) => st.windowsModifiers);
   const immersive = useStore((st) => st.immersive);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
@@ -455,6 +459,33 @@ export function SessionView({ s }: { s: RemoteSession }) {
                         {t(c.label)}
                       </button>
                     ))}
+                {IS_MAC && s.hostPlatform === "windows" && (
+                  <>
+                    <div className="dd-sep" />
+                    <div className="dd-title">{t("session.windowsModifiers")}</div>
+                    {MODIFIER_KEYS.map(key => (
+                      <label className="dd-item toggle" key={key}>
+                        <span>{{ Meta: "Command (⌘)", Alt: "Option (⌥)", Control: "Control (⌃)" }[key]}</span>
+                        <select value={windowsModifiers[key]} disabled={savingModifier} onChange={async e => {
+                          const target = e.target.value as Modifier;
+                          setSavingModifier(true);
+                          try {
+                            await api.saveWindowsModifier?.(key, target);
+                            store.setWindowsModifier(key, target);
+                          } catch (err) {
+                            setToast(errorText(err));
+                          } finally {
+                            setSavingModifier(false);
+                          }
+                        }}>
+                          <option value="Meta">Win</option>
+                          <option value="Alt">Alt</option>
+                          <option value="Control">Ctrl</option>
+                        </select>
+                      </label>
+                    ))}
+                  </>
+                )}
                 {s.hostPlatform === "mac" && (
                   <>
                     <div className="dd-sep" />
