@@ -1,10 +1,5 @@
-# 发布：推送 vX.Y.Z 或 vX.Y.Z-rc.N 的 tag 时编译所有平台，发布到 GitHub Releases。
-#
-#   git tag -a v0.4.0-rc.1 -m "版本 0.4.0-rc.1" && git push origin v0.4.0-rc.1   → Pre-release
-#   git tag -a v0.4.0      -m "版本 0.4.0"      && git push origin v0.4.0        → 正式版（标为 Latest）
-#
-# 版本号以 tag 为准：编译前用 .github/scripts/set-version.mjs 写进各端的清单文件（不提交）。
-# Android 的 versionCode 由版本号算出（0.4.0-rc.1 → 40001，0.4.0 → 40099，见 android/app/build.gradle.kts）。
+# 发布 fork 标签 v0.4.1-sun.N，各端使用同一产品版本。
+# Android versionCode = 40199 + N。
 #
 # 自动更新：发布的客户端都编译进 AIRHAND_UPDATE_REPO = 这个仓库，从它的 Releases 检查更新：正式版通道只看标成 Latest 的，
 # 预发布版通道也看 Pre-release。客户端按下面的文件名找本平台的安装包，用 GitHub 记下的 SHA-256（没有时用 SHA256SUMS.txt）校验，
@@ -46,8 +41,7 @@ name: Release
 on:
   push:
     tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+-*"
+      - "v0.4.1-sun.*"
 
 permissions:
   contents: read
@@ -85,14 +79,12 @@ jobs:
         id: meta
         run: |
           tag="$GITHUB_REF_NAME"
-          # 只认 rc：Android 的 versionCode 按这个规则算（android/app/build.gradle.kts）
-          if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
-            echo "::error::Tag $tag is not vX.Y.Z or vX.Y.Z-rc.N (e.g. v0.4.0, v0.4.0-rc.1)"
+          if [[ ! "$tag" =~ ^v0\.4\.1-sun\.[1-9][0-9]*$ ]]; then
+            echo "::error::Expected v0.4.1-sun.N"
             exit 1
           fi
           version="${tag#v}"
-          base="${BASH_REMATCH[1]}"
-          if [ -n "${BASH_REMATCH[2]}" ]; then prerelease=true; else prerelease=false; fi
+          prerelease=true
 
           if [ -z "$AIRHAND_SERVER" ]; then
             echo "::error::Repository variable AIRHAND_SERVER is not set (Settings → Secrets and variables → Actions → Variables)"
@@ -106,7 +98,7 @@ jobs:
           fi
 
           src="$(node -p 'require("./client/src-tauri/tauri.conf.json").version')"
-          if [ "$src" != "$version" ] && [ "$src" != "$base" ]; then
+          if [ "$src" != "$version" ]; then
             echo "::warning::The source still says version $src; this release is built as $version (taken from the tag)"
           fi
 
