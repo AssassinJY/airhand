@@ -466,7 +466,14 @@ impl DxgiCapturer {
             .get(index as usize)
             .ok_or_else(|| anyhow!("display {index} doesn't exist"))?;
         let (device, ctx, video) = create_device(&o.adapter)?;
-        let gpu = if video {
+        // Force the readback on the capture thread as well. Reading back from the
+        // encoder thread would still compete with AcquireNextFrame on this device.
+        let memory_input = std::env::var_os("AIRHAND_MF_MEMORY_INPUT").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
+        let gpu = if memory_input {
+            tracing::info!("desktop frames will be read back on the capture thread");
+            None
+        } else if video {
             match D3dSource::new(device.clone(), ctx.clone()) {
                 Ok(s) => Some(Arc::new(s)),
                 Err(e) => {

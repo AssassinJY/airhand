@@ -8,8 +8,9 @@
 //!     只用和采集同一块显卡上的编码器（双显卡的笔记本上另一块显卡的编码器拿不到这个设备的纹理）；
 //!   * **内存**：BGRA 直接转换进 MF 缓冲区（NV12），编码器自己再传到显卡上。
 
+use std::collections::HashMap;
 use std::mem::ManuallyDrop;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use airhand_proto::session::{Codec, EncoderInfo};
@@ -170,6 +171,7 @@ const GPU_TARGETS: usize = 3;
 pub(crate) struct GpuInput {
     /// 只处理这一路采集的画面（见 [`GpuFrame::source`]）
     source: u64,
+    adapter_luid: u64,
     manager: IMFDXGIDeviceManager,
     video_device: ID3D11VideoDevice,
     video_ctx: ID3D11VideoContext,
@@ -325,6 +327,7 @@ impl GpuInput {
                 .context("IMFDXGIDeviceManager::ResetDevice")?;
             Ok(Self {
                 source: g.source(),
+                adapter_luid: d3d.luid(),
                 manager,
                 video_device,
                 video_ctx,
@@ -417,6 +420,25 @@ fn nv12_texture(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D
 /// 长期参考帧要几个槽位（见 `airhand_link::refs`）：一个是控制端确认收到了的，另一个轮流标最近的帧
 const LTR_SLOTS: u8 = 2;
 
+const GPU_RETRY_DELAY: Duration = Duration::from_secs(300);
+// 采集设备重建之后仍可能用同一块显卡。
+static GPU_RETRY_AT: LazyLock<Mutex<HashMap<u64, Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn time_mft_call<T>(stage: &str, call: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let result = call();
+    let elapsed = started.elapsed();
+    if elapsed >= Duration::from_millis(500) {
+        tracing::warn!(
+            stage,
+            took_ms = elapsed.as_millis() as u64,
+            "slow Media Foundation call"
+        );
+    }
+    result
+}
+
 pub struct MfEncoder {
     activate: IMFActivate,
     transform: IMFTransform,
@@ -451,7 +473,18 @@ impl MfEncoder {
         gpu: Option<&GpuFrame>,
     ) -> Result<Self> {
         ensure_init()?;
-        if let Some(g) = gpu {
+        let gpu = gpu.filter(|_| {
+            std::env::var_os("AIRHAND_MF_MEMORY_INPUT").as_deref()
+                != Some(std::ffi::OsStr::new("1"))
+        });
+        if let Some(g) = gpu.filter(|g| {
+            let luid = g.d3d().luid();
+            !GPU_RETRY_AT
+                .lock()
+                .unwrap()
+                .get(&luid)
+                .is_some_and(|retry_at| Instant::now() < *retry_at)
+        }) {
             match Self::open_any(codec, w, h, fps, kbps, Some(g)) {
                 Ok(e) => return Ok(e),
                 Err(e) => {
@@ -474,7 +507,7 @@ impl MfEncoder {
         gpu: Option<&GpuFrame>,
     ) -> Result<Self> {
         let mut last_err = anyhow!("no hardware encoder available");
-        for activate in enum_hardware(codec) {
+        for activate in time_mft_call("MFTEnumEx", || enum_hardware(codec)) {
             let name = friendly_name(&activate);
             // GPU 零拷贝只能用同一块显卡上的编码器（不知道在哪块显卡上的也试试）
             if let Some(g) = gpu
@@ -484,7 +517,14 @@ impl MfEncoder {
                 last_err = anyhow!("{name} is on another GPU");
                 continue;
             }
-            let input = match gpu.map(|g| GpuInput::new(g, w, h, fps)).transpose() {
+            let input = match gpu
+                .map(|g| {
+                    time_mft_call("D3D11 video processor setup", || {
+                        GpuInput::new(g, w, h, fps)
+                    })
+                })
+                .transpose()
+            {
                 Ok(i) => i,
                 // 视频处理器不行，换哪个编码器都一样
                 Err(e) => return Err(e.context("the GPU can't scale and convert the frames")),
@@ -494,7 +534,7 @@ impl MfEncoder {
                 Ok(e) => return Ok(e),
                 Err(e) => {
                     unsafe {
-                        let _ = activate.ShutdownObject();
+                        let _ = time_mft_call("activation cleanup", || activate.ShutdownObject());
                     }
                     last_err = e.context(name);
                 }
@@ -516,7 +556,9 @@ impl MfEncoder {
         first: Option<&GpuFrame>,
     ) -> Result<Self> {
         unsafe {
-            let transform: IMFTransform = activate.ActivateObject().context("ActivateObject")?;
+            let transform: IMFTransform =
+                time_mft_call("ActivateObject", || activate.ActivateObject())
+                    .context("ActivateObject")?;
             let attrs = transform.GetAttributes().context("GetAttributes")?;
             let is_async = attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0;
             if is_async {
@@ -598,8 +640,7 @@ impl MfEncoder {
                 }
                 Codec::AV1 | Codec::Unknown(_) => {}
             }
-            transform
-                .SetOutputType(0, &out, 0)
+            time_mft_call("SetOutputType", || transform.SetOutputType(0, &out, 0))
                 .context("SetOutputType")?;
 
             let inp = MFCreateMediaType()?;
@@ -610,8 +651,7 @@ impl MfEncoder {
             inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
             inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
-            transform
-                .SetInputType(0, &inp, 0)
+            time_mft_call("SetInputType", || transform.SetInputType(0, &inp, 0))
                 .context("SetInputType(NV12)")?;
 
             let seq_header = Self::sequence_header(&transform);
@@ -621,9 +661,15 @@ impl MfEncoder {
                     as u32
                 != 0;
 
-            transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0)?;
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+            time_mft_call("COMMAND_FLUSH", || {
+                transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0)
+            })?;
+            time_mft_call("BEGIN_STREAMING", || {
+                transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+            })?;
+            time_mft_call("START_OF_STREAM", || {
+                transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+            })?;
 
             let events = if is_async {
                 Some(transform.cast::<IMFMediaEventGenerator>()?)
@@ -670,14 +716,14 @@ impl MfEncoder {
                 Some(g) => enc.encode_gpu(g, key),
                 None => enc.encode(&black, key),
             };
-            test(&mut enc, true).context("test encode failed")?;
+            time_mft_call("test encode", || test(&mut enc, true)).context("test encode failed")?;
             // 长期参考帧：标一帧、再只参考它编一帧，编码器报告的要和要求的一样才用（有的编码器认了属性却不照做，
             // 例如 Intel 的 AV1 编码器每一帧都说自己标进了 0 号槽位）。之后的第一帧总是关键帧，这几帧不会发出去
             if enc.ltr_slots > 0 {
                 let slot = enc.ltr_slots - 1;
                 let probe = |enc: &mut Self, ctl| {
                     enc.set_ltr(ctl);
-                    test(enc, false).map(|f| f.and_then(|f| f.ltr))
+                    time_mft_call("LTR probe", || test(enc, false)).map(|f| f.and_then(|f| f.ltr))
                 };
                 let marked = probe(
                     &mut enc,
@@ -733,7 +779,7 @@ impl MfEncoder {
         }
     }
 
-    fn pump(&mut self, deadline: Instant) -> Result<()> {
+    fn pump(&mut self, deadline: Instant, waiting_for: &str) -> Result<()> {
         let ev = self.events.as_ref().expect("async");
         match unsafe { ev.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
             Ok(e) => {
@@ -751,7 +797,18 @@ impl MfEncoder {
             }
             Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
                 if Instant::now() > deadline {
-                    bail!("the hardware encoder didn't respond in time");
+                    if let Some(gpu) = &self.gpu {
+                        GPU_RETRY_AT
+                            .lock()
+                            .unwrap()
+                            .insert(gpu.adapter_luid, Instant::now() + GPU_RETRY_DELAY);
+                        tracing::warn!(
+                            adapter_luid = gpu.adapter_luid,
+                            retry_after_secs = GPU_RETRY_DELAY.as_secs(),
+                            "temporarily disabling GPU zero-copy after an encoder timeout"
+                        );
+                    }
+                    bail!("the hardware encoder didn't respond in time waiting for {waiting_for}");
                 }
                 std::thread::sleep(Duration::from_micros(250));
                 Ok(())
@@ -844,20 +901,26 @@ impl MfEncoder {
             }
         }
         if self.events.is_none() {
-            unsafe { self.transform.ProcessInput(0, &sample, 0) }.context("ProcessInput")?;
+            time_mft_call("ProcessInput", || unsafe {
+                self.transform.ProcessInput(0, &sample, 0)
+            })
+            .context("ProcessInput")?;
             return self.pull();
         }
 
         let deadline = Instant::now() + Duration::from_millis(1500);
         while self.need_input == 0 {
-            self.pump(deadline)?;
+            self.pump(deadline, "NeedInput")?;
         }
-        unsafe { self.transform.ProcessInput(0, &sample, 0) }.context("ProcessInput")?;
+        time_mft_call("ProcessInput", || unsafe {
+            self.transform.ProcessInput(0, &sample, 0)
+        })
+        .context("ProcessInput")?;
         self.need_input -= 1;
         // 低延迟模式下每输入一帧都会立即输出一帧
         loop {
             while self.have_output == 0 {
-                self.pump(deadline)?;
+                self.pump(deadline, "HaveOutput")?;
             }
             self.have_output -= 1;
             if let Some(f) = self.pull()? {
@@ -885,7 +948,9 @@ impl MfEncoder {
                 pEvents: ManuallyDrop::new(None),
             }];
             let mut status = 0u32;
-            let r = unsafe { self.transform.ProcessOutput(0, &mut out, &mut status) };
+            let r = time_mft_call("ProcessOutput", || unsafe {
+                self.transform.ProcessOutput(0, &mut out, &mut status)
+            });
             let sample = unsafe { ManuallyDrop::take(&mut out[0].pSample) };
             drop(unsafe { ManuallyDrop::take(&mut out[0].pEvents) });
             match r {
@@ -1013,16 +1078,20 @@ impl VideoEncoder for MfEncoder {
 impl Drop for MfEncoder {
     fn drop(&mut self) {
         unsafe {
-            let _ = self
-                .transform
-                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-            let _ = self
-                .transform
-                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            let _ = time_mft_call("END_OF_STREAM", || {
+                self.transform
+                    .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)
+            });
+            let _ = time_mft_call("END_STREAMING", || {
+                self.transform
+                    .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0)
+            });
             if let Ok(s) = self.transform.cast::<IMFShutdown>() {
-                let _ = s.Shutdown();
+                let _ = time_mft_call("IMFShutdown::Shutdown", || s.Shutdown());
             }
-            let _ = self.activate.ShutdownObject();
+            let _ = time_mft_call("IMFActivate::ShutdownObject", || {
+                self.activate.ShutdownObject()
+            });
         }
     }
 }
