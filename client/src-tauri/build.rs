@@ -38,6 +38,13 @@ fn main() {
                 .flag("-fblocks")
                 .file(curtain)
                 .compile("airhand_curtain");
+            let finder = "src/clipfiles/macos/finder.m";
+            println!("cargo:rerun-if-changed={finder}");
+            cc::Build::new()
+                .flag("-fobjc-arc")
+                .file(finder)
+                .compile("airhand_finder");
+            println!("cargo:rustc-link-lib=framework=CoreServices");
             awdl_helper();
             for framework in [
                 "AppKit",

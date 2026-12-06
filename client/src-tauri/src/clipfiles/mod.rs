@@ -170,7 +170,9 @@ pub fn is_ours() -> bool {
     return windows::is_ours();
     #[cfg(target_os = "linux")]
     return linux::is_ours();
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    return macos::is_ours();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     false
 }
 

@@ -1,4 +1,4 @@
-//! macOS receives clipboard offers from the menu bar. The general pasteboard is independent.
+//! Finder and the menu bar share the same on-demand file transfer.
 
 mod staging;
 mod transfer;
@@ -45,6 +45,69 @@ pub fn init(hub: &StatusHub) {
     }
 }
 
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+unsafe extern "C" {
+    fn airhand_finder_publish(key: u64) -> bool;
+    fn airhand_finder_clear();
+    fn airhand_finder_owns() -> bool;
+}
+
+pub fn set_app(app: AppHandle) {
+    let _ = APP.set(app);
+}
+
+pub(super) fn is_ours() -> bool {
+    objc2::rc::autoreleasepool(|_| unsafe { airhand_finder_owns() })
+}
+
+fn publish_finder(key: Option<u64>) {
+    if let Some(app) = APP.get() {
+        let _ = app.run_on_main_thread(move || {
+            let state = inbox().lock().unwrap();
+            if state.available().map(RemoteOffer::key) != key {
+                return;
+            }
+            unsafe {
+                match key {
+                    Some(key) if !airhand_finder_publish(key) => {
+                        tracing::warn!("could not publish Finder file offer")
+                    }
+                    None => airhand_finder_clear(),
+                    _ => {}
+                }
+            }
+        });
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn airhand_finder_pasted(key: u64, directory: *const std::ffi::c_char) {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(app) = APP.get() else { return };
+    let mut state = inbox().lock().unwrap();
+    let Some(offer) = state.available().filter(|o| o.key() == key).cloned() else {
+        return;
+    };
+    let dest = unsafe { std::ffi::CStr::from_ptr(directory) };
+    let dest = PathBuf::from(std::ffi::OsStr::from_bytes(dest.to_bytes()));
+    let result = if state.job.is_some() || state.choosing {
+        Err(tr!(
+            "已有接收任务，请稍后再粘贴。",
+            "Another file transfer is active. Paste again when it finishes."
+        ))
+    } else {
+        Job::start(app.clone(), offer, dest)
+            .map(|job| state.job = Some(job))
+            .map_err(|e| e.to_string())
+    };
+    drop(state);
+    refresh();
+    if let Err(e) = result {
+        message_box(&e);
+    }
+}
+
 fn refresh() {
     if let Some(hub) = HUB.get() {
         hub.send_modify(|_| {});
@@ -57,6 +120,7 @@ pub(super) fn apply(offer: RemoteOffer) {
         state.offer = Some(offer.clone());
     }
     drop(state);
+    publish_finder(Some(offer.key()));
     offer.ready();
     refresh();
 }
@@ -66,6 +130,7 @@ pub(super) fn withdraw(key: u64) {
     if state.offer.as_ref().is_some_and(|o| o.key() == key) {
         state.offer = None;
         drop(state);
+        publish_finder(None);
         refresh();
     }
 }
@@ -234,6 +299,7 @@ pub fn shutdown() -> io::Result<()> {
         state.offer = None;
         state.job.take()
     };
+    publish_finder(None);
     if let Some(job) = job {
         drop(job.cancel);
         let _ = job.worker.join();

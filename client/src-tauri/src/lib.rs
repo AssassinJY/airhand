@@ -965,6 +965,8 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            #[cfg(target_os = "macos")]
+            clipfiles::macos::set_app(handle.clone());
             if tray::available() {
                 tray::create(&handle)?;
             }
