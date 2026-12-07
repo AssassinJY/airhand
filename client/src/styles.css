@@ -2188,9 +2188,7 @@ kbd {
   background: var(--pop);
   -webkit-backdrop-filter: var(--blur);
   backdrop-filter: var(--blur);
-  box-shadow:
-    var(--shadow),
-    var(--sheen);
+  box-shadow: none;
   transition: transform 0.2s ease;
 }
 /* 顶端热区：挡住远程画面，免得点到远端 */
@@ -2279,9 +2277,7 @@ kbd {
   background: var(--pop);
   -webkit-backdrop-filter: var(--blur);
   backdrop-filter: var(--blur);
-  box-shadow:
-    var(--shadow),
-    var(--sheen);
+  box-shadow: none;
   transform: translate(-50%, calc(-100% - 16px));
   transition: transform 0.2s ease;
 }
