@@ -147,7 +147,7 @@ cd ~/airhand && bash client/scripts/linux-test.sh
 
 ### PR 标题
 
-PR 用 squash 合并，PR 标题就是 main 上的提交标题，也是发布说明里的那一行。标题按 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 的格式写（`.github/workflows/pr-title.yml` 会检查），尽量用英文。
+PR 用 squash 合并，PR 标题就是 main 上的提交标题，也是发布说明里的那一行。标题按 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 的格式写，尽量用英文。
 
 ```text
 type(scope): subject

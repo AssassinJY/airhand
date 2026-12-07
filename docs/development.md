@@ -149,7 +149,7 @@ cd ~/airhand && bash client/scripts/linux-test.sh
 
 ### PR titles
 
-PRs are squash-merged and the PR title becomes the commit title on main and the line in the release notes. Titles follow [Conventional Commits](https://www.conventionalcommits.org/), which `.github/workflows/pr-title.yml` checks, and are written in English where possible.
+PRs are squash-merged and the PR title becomes the commit title on main and the line in the release notes. Titles follow [Conventional Commits](https://www.conventionalcommits.org/) and are written in English where possible.
 
 ```text
 type(scope): subject
