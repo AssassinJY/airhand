@@ -42,8 +42,8 @@ env:
   # 自动更新从这个仓库的 Releases 取新版本（见文件开头）
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
   CARGO_TERM_COLOR: always
-  # macOS 用的 Xcode（xcode-27 机器上装着的版本之一），和开发时用的一致
-  XCODE_VERSION: "27.2"
+  # macos-26 标准镜像上的 Xcode，固定版本以便复现发布构建。
+  XCODE_VERSION: "26.6"
 
 defaults:
   run:
@@ -134,9 +134,8 @@ jobs:
     name: macOS arm64 and x64
     needs: prepare
     # 两种架构共用一个 runner，避免第二个 macOS 作业分配不到机器而阻塞发布。
-    # Xcode 27 只有 Apple 芯片的机器：Intel 版在上面交叉编译。Xcode 27 的 SDK 仍然能编 x86_64（部署目标低于
-    # macOS 27 即可，这里是 13）；C 依赖由 cc / cmake 按 --target 编（cmake-rs 会设 CMAKE_OSX_ARCHITECTURES）
-    runs-on: xcode-27
+    # Intel 版在 Apple 芯片 runner 上交叉编译。C 依赖由 cc / cmake 按 --target 编译。
+    runs-on: macos-26
     timeout-minutes: 120
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
