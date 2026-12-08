@@ -528,27 +528,33 @@ export class RemoteInput {
     const on = <K extends keyof HTMLElementEventMap>(name: K, fn: (e: HTMLElementEventMap[K]) => void, opts?: AddEventListenerOptions) =>
       c.addEventListener(name, fn as EventListener, { ...opts, signal });
     const doc = this.doc;
+    const updateCapture = (e?: PointerEvent) => {
+      if (!this.onShortcutCapture || !this._interactive || !doc) return;
+      const hit = e ? doc.elementFromPoint(e.clientX, e.clientY) : c.querySelector(".remote-canvas:hover");
+      const overCanvas = !!(hit?.matches(".remote-canvas") && c.contains(hit));
+      this.capture(this.connected() && doc.hasFocus() && (this.locked || overCanvas));
+    };
     if (doc) {
-      doc.addEventListener("pointerlockchange", () => this.onLockChange(), { signal });
+      doc.addEventListener("pointerlockchange", () => {
+        this.onLockChange();
+        if (IS_WINDOWS) updateCapture();
+      }, { signal });
+      if (IS_WINDOWS) doc.defaultView?.addEventListener("focus", () => updateCapture(), { signal });
       doc.addEventListener("pointerlockerror", () => {
         this.lockPending = false;
         this.lockRetryAt = performance.now() + LOCK_RETRY_MS;
         this.onModeChange?.();
       }, { signal });
     }
-    const updateCapture = (e: PointerEvent) => {
-      if (!this.onShortcutCapture || !this._interactive || !doc) return;
-      const hit = doc.elementFromPoint(e.clientX, e.clientY);
-      this.capture(this.connected() && doc.hasFocus() && (this.locked ||
-        !!(hit?.matches(".remote-canvas") && c.contains(hit))));
-    };
+    if (IS_WINDOWS) on("focus", () => updateCapture());
     on("pointerover", updateCapture);
     on("pointerleave", () => { if (!this.locked) this.capture(false); });
     on("pointermove", e => { updateCapture(e); if (this._interactive) this.pointer(e, false, true); });
     on("pointerdown", e => {
       if (!this._interactive) return;
-      updateCapture(e);
+      if (!IS_WINDOWS) updateCapture(e);
       e.preventDefault(); this.focus();
+      if (IS_WINDOWS) updateCapture(e);
       // 游戏模式没锁定：这一下只是锁定，从按下到松开都不发给对方（游戏里点一下可能就是开枪、选中东西）
       if (this.gamePaused) {
         this.swallowing = true;

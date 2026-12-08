@@ -12,7 +12,7 @@
 // 全屏和主窗口一样（actions.ts 的 applyFullscreen）：网页全屏 + 键盘锁定（Win、Alt+Tab 等发给对方）+ 窗口全屏；
 // macOS 桌面版只有窗口全屏（弹出窗口用的是系统全屏）。
 import { api } from "./api";
-import { OS } from "./platform";
+import { fullscreenKeyboardCodes, OS } from "./platform";
 
 /** 等弹出窗口的空白页准备好最多这么久 */
 const READY_TIMEOUT_MS = 5000;
@@ -24,7 +24,6 @@ const FULLSCREEN_CHECK_MS = 250;
 /** 自己刚进 / 出全屏这么久之内不按窗口大小的变化改全屏的状态（窗口还在变） */
 const FULLSCREEN_SETTLE_MS = 1500;
 
-// macOS 桌面版只用窗口全屏（见 actions.ts 的 WEB_FULLSCREEN）
 const WEB_FULLSCREEN = !(api.kind === "desktop" && OS === "mac");
 
 type KeyboardLock = { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void };
@@ -254,7 +253,7 @@ export class Popout {
     if (WEB_FULLSCREEN && on) {
       // 先进入网页全屏（键盘锁定的前提），再让窗口全屏
       if (!doc.fullscreenElement) await doc.documentElement.requestFullscreen?.().catch(() => {});
-      await keyboard?.lock?.().catch(() => {});
+      await keyboard?.lock?.(fullscreenKeyboardCodes).catch(() => {});
     } else if (WEB_FULLSCREEN) {
       keyboard?.unlock?.();
       if (doc.fullscreenElement) await doc.exitFullscreen().catch(() => {});

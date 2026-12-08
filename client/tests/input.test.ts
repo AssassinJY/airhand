@@ -530,18 +530,27 @@ test("Windows modifier mappings preserve side and hold a shared target until bot
   input.dispose();
 });
 
-test("hover captures shortcuts only over a live display and releases a held remote modifier on leave", async () => {
+test("Windows hover restores capture on focus and releases a held modifier on leave", async (t) => {
+  t.mock.getter(globalThis, "navigator", () => ({ platform: "Win32" } as Navigator));
+  const moduleUrl = new URL("../src/lib/input.ts?windows-capture", import.meta.url);
+  const { RemoteInput: WindowsInput } = await import(moduleUrl.href) as typeof import("../src/lib/input.ts");
   const { canvas, fire } = fakeCanvas();
   const display = { matches: () => true };
+  const windowHandlers = new Map<string, () => void>();
+  let hovering = true;
   canvas.ownerDocument = {
     elementFromPoint: () => display,
     hasFocus: () => true,
     addEventListener() {},
+    defaultView: {
+      addEventListener(name: string, handler: () => void) { windowHandlers.set(name, handler); },
+    },
   };
   canvas.contains = (el: unknown) => el === display;
+  canvas.querySelector = () => hovering ? display : null;
   const sent: string[] = [];
   const captures: boolean[] = [];
-  const input = new RemoteInput(canvas, () => true, events => {
+  const input = new WindowsInput(canvas, () => true, events => {
     for (const e of events) if (e.type === "key") sent.push(e.code + (e.down ? "+" : "-"));
   });
   input.onShortcutCapture = on => captures.push(on);
@@ -551,11 +560,16 @@ test("hover captures shortcuts only over a live display and releases a held remo
   fire("keydown", { code: "MetaLeft" });
   fire("keydown", { code: "Tab" });
   fire("keyup", { code: "Tab" });
+  windowHandlers.get("blur")!();
+  windowHandlers.get("focus")!();
+  fire("keydown", { code: "MetaRight" });
+  hovering = false;
   fire("pointerleave", {});
+  windowHandlers.get("focus")!();
   fire("keydown", { code: "Tab" });
   fire("keyup", { code: "MetaLeft" });
   await Promise.resolve();
-  assert.deepEqual(captures, [true, false]);
-  assert.deepEqual(sent, ["AltLeft+", "Tab+", "Tab-", "AltLeft-"]);
+  assert.deepEqual(captures, [true, false, true, false]);
+  assert.deepEqual(sent, ["AltLeft+", "Tab+", "Tab-", "AltLeft-", "AltRight+", "AltRight-"]);
   input.dispose();
 });

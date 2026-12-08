@@ -7,6 +7,9 @@ const ua = typeof navigator === "undefined" ? "" : navigator.platform || navigat
 
 export const OS: Os = /Mac/.test(ua) ? "mac" : /Win/.test(ua) ? "win" : "linux";
 
+// Windows 桌面版保留 Esc 的全屏行为。Win 和左 Alt 由原生钩子按画布焦点接管。
+export const fullscreenKeyboardCodes = api.kind === "desktop" && OS === "win" ? ["Escape"] : undefined;
+
 /**
  * 桌面版 macOS：保留系统的红绿灯按钮（叠在标签栏左上角，界面留出位置）；
  * Windows / Linux 是无边框窗口，最小化、最大化、关闭按钮由界面画。网页版没有窗口按钮
