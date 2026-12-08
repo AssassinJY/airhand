@@ -131,20 +131,13 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: macOS ${{ matrix.arch }}
+    name: macOS arm64 and x64
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
+    # 两种架构共用一个 runner，避免第二个 macOS 作业分配不到机器而阻塞发布。
     # Xcode 27 只有 Apple 芯片的机器：Intel 版在上面交叉编译。Xcode 27 的 SDK 仍然能编 x86_64（部署目标低于
     # macOS 27 即可，这里是 13）；C 依赖由 cc / cmake 按 --target 编（cmake-rs 会设 CMAKE_OSX_ARCHITECTURES）
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -163,27 +156,29 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
       # CI=true 时 Tauri 打 dmg 跳过 Finder 排版（CI 里没有图形会话）
-      - name: Build
+      - name: Build both architectures
         working-directory: client
         run: |
           npm ci --no-audit --no-fund
-          npx tauri build --target ${{ matrix.target }}
+          npx tauri build --target aarch64-apple-darwin
+          npx tauri build --target x86_64-apple-darwin
 
       - name: Collect
         run: |
           mkdir -p dist
-          cp client/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-${{ matrix.arch }}.dmg"
+          cp client/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-arm64.dmg"
+          cp client/src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-x64.dmg"
           ls -l dist
 
       - uses: actions/upload-artifact@v7
         with:
-          name: macos-${{ matrix.arch }}
+          name: macos
           path: dist/*
           if-no-files-found: error
 
