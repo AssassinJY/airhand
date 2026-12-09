@@ -2,9 +2,9 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 const version = process.argv[2] ?? "";
-const match = /^0\.4\.1-sun\.([1-9]\d*)$/.exec(version);
-if (!match || Number(match[1]) > 2100000000 - 40199) {
-  throw new Error("Expected 0.4.1-sun.N with a positive Android-compatible build number");
+const match = /^0\.4\.3-sun\.([1-9]\d*)$/.exec(version);
+if (!match || Number(match[1]) > 2100000000 - 40399) {
+  throw new Error("Expected 0.4.3-sun.N with a positive Android-compatible build number");
 }
 const revision = match[1];
 const root = new URL("../../", import.meta.url);
@@ -31,6 +31,6 @@ for (const file of ["client/package.json", "client/src-tauri/tauri.conf.json"]) 
 update("client/package-lock.json", /^(  "version": ")[^"]+/m, version);
 update("client/package-lock.json", /("": \{\s*"name": "[^"]+",\s*"version": ")[^"]+/, version);
 update("android/app/build.gradle.kts", /^(val appVersion = ")[^"]+/m, version);
-update("ios/project.yml", /^(\s*MARKETING_VERSION: ")[^"]+/m, "0.4.1");
+update("ios/project.yml", /^(\s*MARKETING_VERSION: ")[^"]+/m, "0.4.3");
 update("ios/project.yml", /^(\s*AIRHAND_VERSION: ")[^"]+/m, version);
 update("ios/project.yml", /^(\s*CURRENT_PROJECT_VERSION: ")[^"]+/m, revision);

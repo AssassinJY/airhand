@@ -280,7 +280,11 @@ pub fn pick(
         .filter(|r| !r.draft)
         .filter_map(|r| {
             let v = parse_tag(&r.tag_name)?;
-            let pre = r.prerelease || !v.pre.is_empty();
+            // Fork revision tags keep their suffix on both GitHub release channels.
+            let fork_revision = v.pre.as_str().strip_prefix("sun.").is_some_and(|n| {
+                !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
+            });
+            let pre = r.prerelease || (!v.pre.is_empty() && !fork_revision);
             if (channel == Channel::Stable && pre) || v <= *current {
                 return None;
             }
@@ -695,6 +699,19 @@ mod tests {
         assert_eq!(picked(list(), Channel::Stable, "0.4.0"), None);
         // 装着预发布版、换回了正式版：不降级，等新的正式版
         assert_eq!(picked(list(), Channel::Stable, "0.4.1-rc.4"), None);
+    }
+
+    #[test]
+    fn stable_channel_uses_github_status_for_fork_revisions() {
+        let releases = vec![
+            release("v0.4.3-sun.9", false, true),
+            release("v0.4.3-sun.10", true, true),
+            release("v0.4.4-rc.1", false, true),
+        ];
+        assert_eq!(
+            picked(releases, Channel::Stable, "0.4.1-sun.9"),
+            Some("0.4.3-sun.9".into())
+        );
     }
 
     #[test]

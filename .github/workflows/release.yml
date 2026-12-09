@@ -1,8 +1,8 @@
-# 发布 fork 标签 v0.4.1-sun.N，各端使用同一产品版本。
-# Android versionCode = 40199 + N。
+# 发布 fork 标签 v0.4.3-sun.N，各端使用同一产品版本。
+# Android versionCode = 40399 + N。
 #
-# 自动更新：发布的客户端都编译进 AIRHAND_UPDATE_REPO = 这个仓库，从它的 Releases 检查更新：正式版通道只看标成 Latest 的，
-# 预发布版通道也看 Pre-release。客户端按下面的文件名找本平台的安装包，用 GitHub 记下的 SHA-256（没有时用 SHA256SUMS.txt）校验，
+# 自动更新：客户端从 AIRHAND_UPDATE_REPO 指定的仓库检查 Releases。正式版通道读取正式版本，预发布通道也读取 Pre-release。
+# 客户端按下面的文件名找本平台的安装包，用 GitHub 记下的 SHA-256（没有时用 SHA256SUMS.txt）校验，
 # 所以改文件名时要一起改客户端（client/src-tauri/src/update/、android/.../core/Update.kt）。
 # Android 的自动更新要求每次用同一个密钥签名（配置下面的 ANDROID_KEYSTORE_*），否则系统装不上。
 #
@@ -27,13 +27,15 @@ name: Client builds and releases
 on:
   push:
     tags:
-      - "v0.4.1-sun.*"
+      - "v0.4.3-sun.*"
+  release:
+    types: [published, released]
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ github.event.release.tag_name || github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -44,6 +46,7 @@ env:
   CARGO_TERM_COLOR: always
   # macOS 26 标准 Intel 镜像上的 Xcode，固定版本以便复现发布构建。
   XCODE_VERSION: "26.6"
+  TAG: ${{ github.event.release.tag_name || github.ref_name }}
 
 defaults:
   run:
@@ -51,20 +54,22 @@ defaults:
 
 jobs:
   prepare:
+    if: github.event_name == 'push' || startsWith(github.event.release.tag_name, 'v0.4.3-sun.')
     name: Prepare
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      complete: ${{ steps.release.outputs.complete }}
     steps:
       - name: Validate release tag and relay settings
         id: meta
         env:
           AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
         run: |
-          tag="$GITHUB_REF_NAME"
-          if [[ ! "$tag" =~ ^v0\.4\.1-sun\.[1-9][0-9]*$ ]]; then
-            echo "::error::Expected v0.4.1-sun.N"
+          tag="$TAG"
+          if [[ ! "$tag" =~ ^v0\.4\.3-sun\.[1-9][0-9]*$ ]]; then
+            echo "::error::Expected v0.4.3-sun.N"
             exit 1
           fi
 
@@ -78,11 +83,30 @@ jobs:
 
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
+      - name: Check published release assets
+        id: release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          assets="$(gh release view "$TAG" --json assets --jq '.assets[] | select(.state == "uploaded" and .size > 0) | .name')"
+          for file in "Airhand_${VERSION}_windows-x64-setup.exe" "Airhand_${VERSION}_macos-arm64.dmg" \
+                      "Airhand_${VERSION}_macos-x64.dmg" "Airhand_${VERSION}_android.apk" SHA256SUMS.txt; do
+            if ! grep -Fxq "$file" <<< "$assets"; then
+              echo "complete=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "complete=true" >> "$GITHUB_OUTPUT"
+
   # ───────────── 桌面客户端 ─────────────
 
   windows:
     name: Windows x64
     needs: prepare
+    if: needs.prepare.outputs.complete != 'true'
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -116,7 +140,8 @@ jobs:
         working-directory: client
         run: |
           npm ci --no-audit --no-fund
-          npx tauri build
+          npm test
+          npx tauri build -- --locked
 
       - name: Collect
         run: |
@@ -133,6 +158,7 @@ jobs:
   macos:
     name: macOS arm64 and x64
     needs: prepare
+    if: needs.prepare.outputs.complete != 'true'
     # 两种架构共用一个 runner，避免第二个 macOS 作业分配不到机器而阻塞发布。
     # Apple 芯片 runner 容量不足时，使用 Intel 镜像交叉编译 arm64。
     runs-on: macos-26-intel
@@ -144,7 +170,12 @@ jobs:
 
       - name: Select Xcode
         run: |
-          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          preferred="/Applications/Xcode_${XCODE_VERSION}.app"
+          if [[ -d "$preferred/Contents/Developer" ]]; then
+            sudo xcode-select -s "$preferred"
+          else
+            echo "::warning::Xcode $XCODE_VERSION is unavailable; using the runner default"
+          fi
           xcodebuild -version
 
       - uses: actions/setup-node@v6
@@ -165,8 +196,8 @@ jobs:
         working-directory: client
         run: |
           npm ci --no-audit --no-fund
-          npx tauri build --target aarch64-apple-darwin
-          npx tauri build --target x86_64-apple-darwin
+          npx tauri build --target aarch64-apple-darwin -- --locked
+          npx tauri build --target x86_64-apple-darwin -- --locked
 
       - name: Collect
         run: |
@@ -186,6 +217,7 @@ jobs:
   android:
     name: Android
     needs: prepare
+    if: needs.prepare.outputs.complete != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -208,7 +240,7 @@ jobs:
       - name: Install Android SDK packages
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
-            "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" > /dev/null
+            "platforms;android-35" "build-tools;36.0.0" "ndk;27.2.12479018" > /dev/null
 
       - uses: gradle/actions/setup-gradle@v6
 
@@ -272,7 +304,6 @@ jobs:
       contents: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      TAG: ${{ github.ref_name }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -284,7 +315,12 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: |
-          sha256sum * > SHA256SUMS.txt
+          files=("Airhand_${VERSION}_windows-x64-setup.exe" "Airhand_${VERSION}_macos-arm64.dmg"
+                 "Airhand_${VERSION}_macos-x64.dmg" "Airhand_${VERSION}_android.apk")
+          for file in "${files[@]}"; do
+            test -s "$file" || { echo "::error::Missing or empty artifact: $file"; exit 1; }
+          done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Release notes
@@ -313,7 +349,9 @@ jobs:
         run: |
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             gh release create "$TAG" --draft --verify-tag --title "Airhand $TAG" \
-              --notes-file notes.md --generate-notes --prerelease
+              --notes-file notes.md --generate-notes
           fi
           gh release upload "$TAG" dist/* --clobber
-          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]; then
+            gh release edit "$TAG" --draft=false --prerelease=false --latest
+          fi

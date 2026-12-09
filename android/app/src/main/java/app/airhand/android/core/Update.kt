@@ -173,7 +173,9 @@ object UpdateCheck {
             if (r.optBoolean("draft")) continue
             val tag = r.optString("tag_name")
             val v = tag.takeIf { it.startsWith("v") }?.let { AppVersion.parse(it) } ?: continue
-            val pre = r.optBoolean("prerelease") || v.prerelease
+            val forkRevision = v.pre.size == 2 && v.pre[0] == "sun" &&
+                v.pre[1].isNotEmpty() && v.pre[1][0] in '1'..'9' && v.pre[1].all { it in '0'..'9' }
+            val pre = r.optBoolean("prerelease") || (v.prerelease && !forkRevision)
             if ((channel == UpdateChannel.STABLE && pre) || v <= current) continue
             if (best != null && v <= best.first) continue
             val name = "Airhand_${v}_$suffix"

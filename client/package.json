@@ -1,7 +1,7 @@
 {
   "name": "airhand-client",
   "private": true,
-  "version": "0.4.1-sun.9",
+  "version": "0.4.3-sun.9",
   "type": "module",
   "scripts": {
     "dev": "vite",
