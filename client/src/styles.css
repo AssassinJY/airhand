@@ -1226,6 +1226,11 @@ kbd {
 /* 鼠标菜单：三种模式（图标 + 名称 + 说明）、本机光标的开关、怎么放开鼠标 */
 .mouse-menu {
   width: 360px;
+  max-height: var(--pop-max-h, calc(100vh - 120px));
+  overflow-y: auto;
+}
+.mouse-menu input[type="range"] {
+  width: 46%;
 }
 .scale-menu {
   width: 240px;

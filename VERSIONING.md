@@ -15,4 +15,6 @@
 
 - `0.4.3-sun.9` 合并上游 0.4.3，保留 fork 的 Windows 快捷键和剪贴板修复。
 
+- `0.4.3-sun.10` Windows 和 Mac 控制端支持调节滚轮速度，Windows 控制 Mac 默认开启反转和平滑滚动。桌面端本地构建默认从 AssassinJY/airhand 检查更新。
+
 用 `node .github/scripts/set-version.mjs 0.4.3-sun.N` 同步清单和锁文件，将 N 替换为本次修改的编号。发布标签使用 `v0.4.3-sun.N`。推送标签会构建安装包，全部上传后才公开正式版。已发布的正式版或预发布版也可触发构建以补齐缺失的安装包。

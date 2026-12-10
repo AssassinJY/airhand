@@ -113,6 +113,33 @@ export class RemoteInput {
   /** 上一批发出去的时刻（performance.now()） */
   private lastSent = -Infinity;
   private generation = 0;
+  getWheelSettings?: () => { speed: number; reverse: boolean; smooth: boolean };
+  private wheelTimer?: ReturnType<typeof setTimeout>;
+
+  resetWheel() {
+    clearTimeout(this.wheelTimer);
+    this.wheelTimer = undefined;
+    this.wheel = { x: 0, y: 0 };
+  }
+
+  // 每 16ms 发送剩余量的约三分之一，保留小数供高精度滚轮累积。
+  private flushWheel(smooth: boolean) {
+    this.wheelTimer = undefined;
+    const step = (value: number) => {
+      const whole = Math.trunc(value);
+      return smooth ? Math.sign(whole) * Math.ceil(Math.abs(whole) / 3) : whole;
+    };
+    const dx = step(this.wheel.x), dy = step(this.wheel.y);
+    if (!dx && !dy) return;
+    this.wheel.x -= dx;
+    this.wheel.y -= dy;
+    const clamp = (n: number) => Math.max(-32000, Math.min(32000, n));
+    this.enqueue([{ type: "wheel", dx: clamp(dx), dy: clamp(dy) }], true);
+    if (smooth && (Math.abs(this.wheel.x) >= 1 || Math.abs(this.wheel.y) >= 1)) {
+      this.wheelTimer = setTimeout(() => this.flushWheel(true), 16);
+    }
+  }
+
   private wheel = { x: 0, y: 0 };
   /** 上一次发绝对坐标时指针的位置（网页坐标），见 repoint */
   private lastPointer: Point | null = null;
@@ -204,6 +231,7 @@ export class RemoteInput {
 
   get interactive() { return this._interactive; }
   set interactive(v: boolean) {
+    if (!v) this.resetWheel();
     this._interactive = v;
     if (!v) {
       this.capture(false);
@@ -279,7 +307,7 @@ export class RemoteInput {
     this.queue = [];
     this.pressed.clear();
     this.buttons = 0;
-    this.wheel = { x: 0, y: 0 };
+    this.resetWheel();
     this.lastPointer = null;
     this.frac = { x: 0, y: 0 };
     this.remoteHidden = false;
@@ -292,6 +320,7 @@ export class RemoteInput {
   }
   dispose() { this.reset(); this.abort.abort(); }
   releaseAll() {
+    this.resetWheel();
     this.pressed.clear();
     this.buttons = 0;
     this.enqueue([{ type: "releaseAll" }], true);
@@ -586,12 +615,12 @@ export class RemoteInput {
       e.preventDefault();
       if (this.gamePaused) return;
       const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 360 : 1.2;
-      this.wheel.x += e.deltaX * unit; this.wheel.y -= e.deltaY * unit;
-      const dx = Math.trunc(this.wheel.x), dy = Math.trunc(this.wheel.y);
-      if (!dx && !dy) return;
-      this.wheel.x -= dx; this.wheel.y -= dy;
-      const clamp = (n: number) => Math.max(-32000, Math.min(32000, n));
-      this.enqueue([{ type: "wheel", dx: clamp(dx), dy: clamp(dy) }], true);
+      const settings = this.getWheelSettings?.();
+      const scale = unit * (settings?.speed ?? 100) / 100 * (settings?.reverse ? -1 : 1);
+      const add = (pending: number, delta: number) => pending * delta < 0 ? delta : pending + delta;
+      this.wheel.x = add(this.wheel.x, e.deltaX * scale);
+      this.wheel.y = add(this.wheel.y, -e.deltaY * scale);
+      if (this.wheelTimer === undefined) this.flushWheel(settings?.smooth ?? false);
     }, { passive: false });
     on("paste", e => { if (this._interactive) this.onPaste?.(e); });
     on("keydown", e => {

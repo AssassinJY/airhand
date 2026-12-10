@@ -311,6 +311,13 @@ export class RemoteSession implements GamepadTarget {
     saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand" | "macModifiers" | "privacy">,
     pairing?: string | null,
   ) {
+    try {
+      const savedWheel = JSON.parse(localStorage.getItem("airhand.wheel") ?? "null");
+      if (Number.isInteger(savedWheel?.speed) && savedWheel.speed >= 10 && savedWheel.speed <= 200)
+        this.wheelSettings.speed = savedWheel.speed;
+      if (typeof savedWheel?.reverse === "boolean") this.wheelSettings.reverse = savedWheel.reverse;
+      if (typeof savedWheel?.smooth === "boolean") this.wheelSettings.smooth = savedWheel.smooth;
+    } catch { /* 使用默认值 */ }
     this.code = code;
     this.codeNum = Number(code.replace(/\D/g, ""));
     this.settings = settings;
@@ -380,6 +387,11 @@ export class RemoteSession implements GamepadTarget {
         void api.setShortcutCapture!(label, on).catch(console.error);
       };
     }
+    input.getWheelSettings = () => ({
+      speed: this.canAdjustWheel ? this.wheelSettings.speed : 100,
+      reverse: this.windowsToMac && this.wheelSettings.reverse,
+      smooth: this.windowsToMac && this.wheelSettings.smooth,
+    });
     input.getModifierMap = () => IS_MAC && this.hostPlatform === "windows" ? store.get().windowsModifiers :
       IS_WINDOWS && this.hostPlatform === "mac" ? this.macModifiers : undefined;
     input.shouldSwapCtrlCommand = () => this.hostPlatform === "mac" && this.swapCtrlCommand;
@@ -1712,6 +1724,20 @@ export class RemoteSession implements GamepadTarget {
       }
     }
     if (piece) this.enqueue([{ type: "text", text: piece }], true);
+  }
+
+  get windowsToMac() { return IS_WINDOWS && this.hostPlatform === "mac"; }
+  get canAdjustWheel() { return IS_WINDOWS || IS_MAC; }
+
+  wheelSettings = { speed: 75, reverse: true, smooth: true };
+
+  setWheelSettings(change: Partial<typeof this.wheelSettings>) {
+    for (const input of this.inputs) input.resetWheel();
+    Object.assign(this.wheelSettings, change);
+    try {
+      localStorage.setItem("airhand.wheel", JSON.stringify(this.wheelSettings));
+    } catch { /* 存储不可用时仅在当前会话生效 */ }
+    this.emit();
   }
 
   setMacModifier(source: Modifier, target: Modifier) {

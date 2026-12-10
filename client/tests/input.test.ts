@@ -573,3 +573,43 @@ test("Windows hover restores capture on focus and releases a held modifier on le
   assert.deepEqual(sent, ["AltLeft+", "Tab+", "Tab-", "AltLeft-", "AltRight+", "AltRight-"]);
   input.dispose();
 });
+
+test("滚轮按比例反转双轴，低速时累积小数", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: unknown[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  input.getWheelSettings = () => ({ speed: 25, reverse: true, smooth: false });
+  for (let i = 0; i < 4; i++) fire("wheel", { deltaX: 1, deltaY: -1, deltaMode: 0 });
+  await Promise.resolve();
+  assert.deepEqual(sent, [{ type: "wheel", dx: -1, dy: -1 }]);
+  input.dispose();
+});
+
+test("平滑滚轮分次发送，保持总量，失焦时取消余量", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { canvas, fire } = fakeCanvas();
+  const sent: number[] = [];
+  const input = new RemoteInput(canvas, () => true, events => {
+    for (const e of events) if (e.type === "wheel") sent.push(e.dy);
+  });
+  input.interactive = true;
+  input.getWheelSettings = () => ({ speed: 75, reverse: false, smooth: true });
+  const scroll = () => fire("wheel", { deltaX: 0, deltaY: 100, deltaMode: 0 });
+  scroll();
+  await Promise.resolve();
+  assert.deepEqual(sent, [-30]);
+  for (let i = 0; i < 20; i++) {
+    t.mock.timers.tick(16);
+    await Promise.resolve();
+  }
+  assert.equal(sent.reduce((a, b) => a + b), -90);
+  scroll();
+  await Promise.resolve();
+  fire("blur", {});
+  const count = sent.length;
+  t.mock.timers.tick(100);
+  await Promise.resolve();
+  assert.equal(sent.length, count);
+  input.dispose();
+});

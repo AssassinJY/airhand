@@ -912,6 +912,20 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
         />
       </label>
       <div className="dd-sep" />
+      {s.canAdjustWheel && (
+        <label className="dd-item toggle">
+          <span>{t("mouse.speed")} · {s.wheelSettings.speed}%</span>
+          <input type="range" min={10} max={200} step={5} value={s.wheelSettings.speed}
+            onChange={e => s.setWheelSettings({ speed: e.currentTarget.valueAsNumber })} />
+        </label>
+      )}
+      {s.windowsToMac && (["reverse", "smooth"] as const).map(key => (
+        <label className="dd-item toggle" key={key}>
+          <span>{t(`mouse.${key}`)}</span>
+          <input type="checkbox" className="switch" checked={s.wheelSettings[key]}
+            onChange={e => s.setWheelSettings({ [key]: e.currentTarget.checked })} />
+        </label>
+      ))}
       <div className="dd-foot muted small">{t("mouse.footer")}</div>
     </Dropdown>
   );
