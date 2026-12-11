@@ -2561,6 +2561,10 @@ label.row-title {
   box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.55);
   opacity: 1;
 }
+.remote-screen.is-stage-dragging .remote-canvas.is-thumb.is-hovered {
+  box-shadow: 0 0 0 2px rgb(255 255 255 / 0.88);
+  opacity: 1;
+}
 .stage-divider {
   position: absolute;
   top: 12px;

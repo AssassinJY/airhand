@@ -898,7 +898,47 @@ test("多屏幕前调度：主舞台高清、左侧缩略图省流；点击左�
   const rectA = s.canvases[0].getBoundingClientRect();
   const rectB = s.canvases[1].getBoundingClientRect();
   assert.ok(rectA.width > rectB.width * 3, "A 在右侧主舞台，B 在左侧缩略栏");
-  // locate 始终落在当前主舞台（stream 0），不会漂移到侧栏
+  // 未拖拽时，locate 始终落在当前主舞台（stream 0），不会漂移到侧栏
+  assert.equal(s.locate(rectB.left + 10, rectB.top + 10).stream, 0);
+
+  // 从主舞台按住窗口拖拽到左侧缩略图 B：支持跨屏拖放，且松手瞬间不弹回主舞台
+  let dragPrevented = false;
+  let dragStopped = false;
+  s.handleMultiPointerDown({
+    clientX: rectA.left + 40,
+    clientY: rectA.top + 40,
+    preventDefault() { dragPrevented = true; },
+    stopPropagation() { dragStopped = true; },
+  });
+  assert.equal(dragPrevented, false);
+  assert.equal(dragStopped, false);
+  assert.equal(s.stageDragging, true);
+  // 经过主舞台与侧栏之间的缝隙（尚未进入缩略图 B）：保持在主舞台左边缘，不破坏主屏贴边 Snap
+  const gapX = (rectB.left + rectB.width + rectA.left) / 2;
+  const gapLoc = s.locate(gapX, rectA.top + 40);
+  assert.equal(gapLoc.stream, 0);
+  assert.equal(gapLoc.x, 0);
+  // 拖进左侧缩略图 B：不拦截 pointermove，且坐标精确映射到 stream 1
+  s.handleMultiPointerMove({
+    clientX: rectB.left + rectB.width / 2,
+    clientY: rectB.top + rectB.height / 2,
+    buttons: 1,
+    stopPropagation() { dragStopped = true; },
+  });
+  assert.equal(dragStopped, false);
+  const dropLoc = s.locate(rectB.left + rectB.width / 2, rectB.top + rectB.height / 2);
+  assert.equal(dropLoc.stream, 1);
+  assert.ok(Math.abs(dropLoc.x - 0.5) < 0.02);
+  assert.ok(Math.abs(dropLoc.y - 0.5) < 0.02);
+  // 进入缩略图 B 后略微滑出缩略图边缘一点点松手前：仍粘在 stream 1，不会突然弹回主舞台
+  assert.equal(s.locate(rectB.left + rectB.width + 2, rectB.top + rectB.height / 2).stream, 1);
+  // 冒泡阶段 pointerup 结束拖拽态后，locate 恢复主舞台，再点击左侧缩略图 B 仍可正常切屏
+  s.handleMultiPointerUp({
+    clientX: rectB.left + rectB.width / 2,
+    clientY: rectB.top + rectB.height / 2,
+    buttons: 0,
+  });
+  assert.equal(s.stageDragging, false);
   assert.equal(s.locate(rectB.left + 10, rectB.top + 10).stream, 0);
 
   // 点击左侧缩略图 B：立即切为主舞台，吞掉本次点击事件不发给被控端，并马上把 B 升清、A 降流
