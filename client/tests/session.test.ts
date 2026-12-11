@@ -7,7 +7,15 @@ import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
-import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
+import {
+  hitTest,
+  hitTestInside,
+  layoutFocus,
+  layoutMultiDisplays,
+  layoutStage,
+  layoutTiles,
+  placeDisplays,
+} from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
 
 /** 沙箱里建的对象原型不同，按 JSON 比较 */
@@ -52,7 +60,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
-    fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, IS_MAC: false, IS_WINDOWS: false, devicePixelRatio: 1,
+    fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, hitTestInside, layoutFocus, layoutMultiDisplays, layoutStage, layoutTiles, placeDisplays, RemoteInput, IS_MAC: false, IS_WINDOWS: false, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState },
     // 手柄：记下交给了哪个会话、震动、要重发
@@ -855,4 +863,131 @@ test("对方电脑被标记成 Windows To Go 的提示：不盖住别的提示�
   other.onEvent({ type: "notice", notice: { kind: "noDisplays" } });
   other.onEvent({ type: "notice", notice: { kind: "windowsToGo" } });
   assert.equal(other.notice?.kind, "noDisplays");
+});
+
+test("多屏幕前调度：主舞台高清、左侧缩略图省流；点击左侧缩略图切屏不穿透且鼠标坐标始终落在主舞台", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  h.store.multiDisplayLayout = "stage";
+  const displays = [
+    { index: 0, name: "A", x: 0, y: 0, width: 1920, height: 1080, primary: true },
+    { index: 1, name: "B", x: 1920, y: 0, width: 1920, height: 1080, primary: false },
+  ];
+  let released = 0;
+  let focused = 0;
+  Object.assign(s, {
+    sid: 7, scaleMode: "fit", interactive: true, viewport: { w: 1920, h: 1080 },
+    hostEl: { getBoundingClientRect: () => ({ width: 1920, height: 1080 }) },
+    input: { relative: false, gamePaused: false, reset() {}, releaseAll() { released++; }, focus() { focused++; } },
+    applyCursor() {}, emit() {},
+  });
+  s.onEvent({
+    type: "hello", hostname: "pc", os: "Windows", version: "1", displays, current: 0, shown: [0], maxStreams: 4,
+    codecs: ["h264"], platform: "windows", touch: false, actions: [],
+  });
+  const views = () => h.calls.filter((c) => c[0] === "view").map((c) => c[2]);
+  s.setAllDisplays(true);
+  // 主舞台 A 拿高分辨率，左侧缩略图 B 拿 360p 下限
+  const initialView = views().at(-1);
+  assert.ok(initialView[0].maxShort > 700, "主舞台 A 请求高分辨率");
+  assert.equal(initialView[1].maxShort, 360, "左侧缩略图 B 按 360p 省流");
+
+  s.onEvent({ type: "displays", displays, current: 0, shown: [0, 1] });
+  s.frames = [{ w: 1920, h: 1080 }, { w: 640, h: 360 }];
+  s.layout();
+  const rectA = s.canvases[0].getBoundingClientRect();
+  const rectB = s.canvases[1].getBoundingClientRect();
+  assert.ok(rectA.width > rectB.width * 3, "A 在右侧主舞台，B 在左侧缩略栏");
+  // locate 始终落在当前主舞台（stream 0），不会漂移到侧栏
+  assert.equal(s.locate(rectB.left + 10, rectB.top + 10).stream, 0);
+
+  // 点击左侧缩略图 B：立即切为主舞台，吞掉本次点击事件不发给被控端，并马上把 B 升清、A 降流
+  let prevented = false;
+  let stopped = false;
+  s.handleMultiPointerDown({
+    clientX: rectB.left + rectB.width / 2,
+    clientY: rectB.top + rectB.height / 2,
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+  });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(focused, 1);
+  assert.ok(released >= 1);
+  const afterA = s.canvases[0].getBoundingClientRect();
+  const afterB = s.canvases[1].getBoundingClientRect();
+  assert.ok(afterB.width > afterA.width * 3, "B 已切换为右侧主舞台");
+  const switchedView = views().at(-1);
+  assert.equal(switchedView[0].maxShort, 360, "原主屏 A 退到左侧缩略图后降流");
+  assert.ok(switchedView[1].maxShort > 700, "新主屏 B 立即升清");
+});
+
+test("多屏焦点放大：悬停驻留切屏零编码器重建，按住鼠标拖拽时冻结布局，非交互总览退回平铺", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  h.store.multiDisplayLayout = "focus";
+  const displays = [
+    { index: 0, name: "A", x: 0, y: 0, width: 1920, height: 1080, primary: true },
+    { index: 1, name: "B", x: 1920, y: 0, width: 1920, height: 1080, primary: false },
+  ];
+  const repointed: any[] = [];
+  Object.assign(s, {
+    sid: 7, scaleMode: "fit", interactive: true, viewport: { w: 1920, h: 1080 },
+    hostEl: { getBoundingClientRect: () => ({ width: 1920, height: 1080 }) },
+    input: {
+      relative: false, gamePaused: false, reset() {}, releaseAll() {}, focus() {},
+      repoint(pt: any) { repointed.push(pt); },
+    },
+    applyCursor() {}, emit() {},
+  });
+  s.onEvent({
+    type: "hello", hostname: "pc", os: "Windows", version: "1", displays, current: 0, shown: [0], maxStreams: 4,
+    codecs: ["h264"], platform: "windows", touch: false, actions: [],
+  });
+  const views = () => h.calls.filter((c) => c[0] === "view").map((c) => c[2]);
+  s.setAllDisplays(true);
+  const focusView = views().at(-1);
+  // 两路都按各自展开为主屏时的尺寸请求分辨率（对称双屏分辨率一致）
+  assert.equal(focusView[0].maxShort, focusView[1].maxShort);
+  assert.ok(focusView[0].maxShort > 700);
+
+  s.onEvent({ type: "displays", displays, current: 0, shown: [0, 1] });
+  s.frames = [{ w: 1920, h: 1080 }, { w: 1920, h: 1080 }];
+  s.layout();
+  const rectB = s.canvases[1].getBoundingClientRect();
+  const viewCountBefore = views().length;
+
+  // 按住鼠标键拖入副屏 B：不触发切屏也不拦截事件（支持跨屏拖放）
+  let stopped = false;
+  s.handleMultiPointerMove({
+    clientX: rectB.left + rectB.width / 2,
+    clientY: rectB.top + rectB.height / 2,
+    buttons: 1,
+    stopPropagation() { stopped = true; },
+  });
+  assert.equal(stopped, false);
+  assert.equal(s.focusHoverTimer, undefined);
+
+  // 松开按键正常悬停副屏 B：开启 90ms 驻留计时器，计时结束后切换焦点且不重发 view
+  s.handleMultiPointerMove({
+    clientX: rectB.left + rectB.width / 2,
+    clientY: rectB.top + rectB.height / 2,
+    buttons: 0,
+    stopPropagation() { stopped = true; },
+  });
+  assert.equal(stopped, true);
+  assert.notEqual(s.focusHoverTimer, undefined);
+  h.timers.at(-1)!();
+  const afterA = s.canvases[0].getBoundingClientRect();
+  const afterB = s.canvases[1].getBoundingClientRect();
+  assert.ok(afterB.width > afterA.width * 3, "悬停 90ms 后 B 放大为主屏");
+  assert.equal(views().length, viewCountBefore, "焦点放大模式切屏不触发额外 view 重建编码器");
+  assert.equal(repointed.length, 1, "放大后立即同步一次远端指针位置");
+
+  // 多屏总览（非交互态）：退回平铺拼接
+  s.interactive = false;
+  s.layout();
+  const gridA = s.canvases[0].getBoundingClientRect();
+  const gridB = s.canvases[1].getBoundingClientRect();
+  assert.equal(gridA.width, gridB.width, "非交互多屏总览退回等比平铺");
 });

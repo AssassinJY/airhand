@@ -59,7 +59,17 @@ import { CODEC_LABEL } from "./presets";
 import { store } from "./store";
 import { fitSize, viewMaxShort } from "./fit";
 import { renderPlan, type Area, type EnhanceLevel } from "./enhance";
-import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
+import {
+  hitTest,
+  hitTestInside,
+  layoutFocus,
+  layoutMultiDisplays,
+  layoutStage,
+  layoutTiles,
+  placeDisplays,
+  type MultiDisplayLayout,
+  type Rect,
+} from "./screens";
 import { Popout } from "./popout";
 import { ViewScroll } from "./scroll-style";
 
@@ -97,6 +107,12 @@ const MAX_STREAMS = 4;
 const MADE_CURSORS = 4;
 /** 显示区域的大小停下来这么久才按新大小请求分辨率（拖动窗口边框时不要每一下都让对方重建编码器） */
 const VIEW_LIMIT_DELAY_MS = 400;
+/** 焦点放大模式下，鼠标在角落副屏缩略图内停留这么久才切换焦点（避免边缘擦过误切） */
+const FOCUS_DWELL_MS = 90;
+/** 焦点放大模式切屏后这么久之内不再响应新的悬停切换（防止过渡动画期间连环跳变） */
+const FOCUS_COOLDOWN_MS = 240;
+/** 焦点/多屏布局切换时的平滑过渡时长 */
+const LAYOUT_ANIM_MS = 220;
 const MAX_RETRIES = 30;
 /** 等对方上线时，保险起见每隔这么久也试一次（正常情况下服务器会在对方上线时马上通知） */
 const WAIT_CHECK_MS = 60_000;
@@ -279,6 +295,20 @@ export class RemoteSession implements GamepadTarget {
   private viewAt = -Infinity;
   /** 最近告诉 Worker 的每一路画面的显示方式（见 sendLayout） */
   private sentLayouts: string[] = [];
+  /** 幕前调度 / 焦点放大里的主屏显示器名字（按名字记着，插拔显示器不乱） */
+  private focusedName: string | null = null;
+  /** 主窗口各路画面的目标稳态矩形（CSS 像素，相对 this.screen 左上角）：动画期间也按稳态命中，防止乒乓抖动 */
+  private steadyTiles: { stream: number; x: number; y: number; w: number; h: number }[] = [];
+  private hoveredThumbStream: number | null = null;
+  private focusHoverTarget: number | null = null;
+  private focusHoverTimer: number | undefined;
+  private focusHoverPoint: { clientX: number; clientY: number } | null = null;
+  private focusCooldownUntil = 0;
+  private swallowMultiUp = false;
+  private layoutAnimTimer: number | undefined;
+  private multiAbort: AbortController | null = null;
+  private stageDivider: HTMLDivElement | null = null;
+  private tileBadges: (HTMLDivElement | null)[] = [];
 
   // 输入
   private interactive = false;
@@ -350,6 +380,7 @@ export class RemoteSession implements GamepadTarget {
       },
     });
     this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
+    this.bindMultiPointer();
     this.privacyWanted = saved?.privacy ?? false;
     this.swapCtrlCommand = saved?.swapCtrlCommand ?? false;
     this.macModifiers = { ...(this.swapCtrlCommand ? { Meta: "Control", Alt: "Alt", Control: "Meta" } as const : DEFAULT_MODIFIERS), ...saved?.macModifiers };
@@ -650,6 +681,10 @@ export class RemoteSession implements GamepadTarget {
     this.disposed = true;
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
+    this.clearFocusHover();
+    this.stopLayoutAnim();
+    this.multiAbort?.abort();
+    this.multiAbort = null;
     this.input.dispose();
     this.view.dispose();
     clearTimeout(this.viewTimer);
@@ -872,7 +907,19 @@ export class RemoteSession implements GamepadTarget {
 
   /** 按每个画面（主窗口的、弹出窗口的）的显示比例缩放远端光标，生成它们的 CSS cursor */
   private applyCursor() {
-    this.setCursor(this.screen, this.cursorFor(this.input, () => this.streamScale(this.mainStreams[0] ?? 0)));
+    const main = this.mainStreams;
+    const mode = this.effectiveMultiLayout(main.length);
+    if (
+      mode === "stage"
+      && (this.hoveredThumbStream ?? null) !== null
+      && !this.input.relative
+      && !this.input.gamePaused
+    ) {
+      this.setCursor(this.screen, "pointer");
+    } else {
+      const activeStream = mode === "tiled" ? (main[0] ?? 0) : (main[this.focusedMainIndex(main)] ?? main[0] ?? 0);
+      this.setCursor(this.screen, this.cursorFor(this.input, () => this.streamScale(activeStream)));
+    }
     for (const d of this.popouts.values()) {
       const i = this.canvasHome.indexOf(d.popout);
       this.setCursor(d.popout.screen, this.cursorFor(d.input, () => this.streamScale(Math.max(0, i))));
@@ -936,7 +983,10 @@ export class RemoteSession implements GamepadTarget {
     this.hostEl = host;
     host.appendChild(this.screen);
     this.scroller.attach(host);
-    this.resizeObs = new ResizeObserver(() => this.layout());
+    this.resizeObs = new ResizeObserver(() => {
+      this.stopLayoutAnim();
+      this.layout();
+    });
     this.resizeObs.observe(host);
     this.layout();
   }
@@ -977,9 +1027,15 @@ export class RemoteSession implements GamepadTarget {
     this.emit();
   }
 
-  /** 画面增强的设置（store 的 enhance）变了 */
-  refreshLayout() {
+  /** 画面增强或多屏布局设置变了；`animate` 为 true 时开启短过渡并立即同步分辨率 */
+  refreshLayout(animate = false) {
+    if (animate) {
+      this.clearFocusHover();
+      this.hoveredThumbStream = null;
+      this.pulseLayoutAnim();
+    }
     this.layout();
+    if (animate) this.updateView(true);
   }
 
   /** 本地光标的设置（store 的 localCursor）变了 */
@@ -1018,8 +1074,11 @@ export class RemoteSession implements GamepadTarget {
     const enhance = this.enhanceLevel;
     // 在主窗口里的是第几路；每一路占的那一块（设备像素，相对整个画面的左上角）、整个画面的大小，以及要不要对齐到设备像素
     const main = this.mainStreams;
+    const mode = this.effectiveMultiLayout(main.length);
+    const active = mode === "tiled" ? -1 : this.focusedMainIndex(main);
     let tiles: Rect[] = [];
     let box = { w: 0, h: 0 };
+    let dividerX: number | null = null;
     // 好几路时每一块都在整数设备像素上：整个画面对齐了，1:1 显示的那几路就不会发虚
     let snap = true;
     if (main.length === 1) {
@@ -1032,21 +1091,31 @@ export class RemoteSession implements GamepadTarget {
       snap = size.exact || renderPlan(fw, fh, area, enhance).enhance;
       this.sendLayout(m, area, enhance);
     } else if (main.length > 1) {
-      const placed = layoutTiles(placeDisplays(main.map((i) => this.displays[this.shown[i]])), area, zoom);
-      tiles = placed.tiles;
-      box = placed;
+      const placed = placeDisplays(main.map((i) => this.displays[this.shown[i]]));
+      const result = layoutMultiDisplays(mode, placed, area, active, zoom, dpr);
+      tiles = result.tiles;
+      box = result;
+      dividerX = result.dividerX;
     }
     const ss = this.screen.style;
     ss.width = `${box.w / dpr}px`;
     ss.height = `${box.h / dpr}px`;
+    this.screen.classList?.toggle("layout-stage", mode === "stage");
+    this.screen.classList?.toggle("layout-focus", mode === "focus");
+    const nextSteady: { stream: number; x: number; y: number; w: number; h: number }[] = [];
+    const hoveredStream = this.hoveredThumbStream ?? null;
     this.canvases.forEach((c, i) => {
       // 在弹出窗口里：在那边摆
-      if (this.canvasHome[i]) return;
+      if (this.canvasHome[i]) {
+        this.hideTileBadge(i);
+        return;
+      }
       const st = c.style;
       const k = main.indexOf(i);
       const tile = tiles[k];
       if (k < 0 || !tile) {
         st.display = "none";
+        this.hideTileBadge(i);
         return;
       }
       st.display = "";
@@ -1057,11 +1126,29 @@ export class RemoteSession implements GamepadTarget {
         size = fitSize(fw, fh, tile.w, tile.h);
         this.sendLayout(i, area ? { w: tile.w, h: tile.h } : null, enhance);
       }
-      st.left = `${(tile.x + Math.floor((tile.w - size.w) / 2)) / dpr}px`;
-      st.top = `${(tile.y + Math.floor((tile.h - size.h) / 2)) / dpr}px`;
-      st.width = `${size.w / dpr}px`;
-      st.height = `${size.h / dpr}px`;
+      const leftPx = (tile.x + Math.floor((tile.w - size.w) / 2)) / dpr;
+      const topPx = (tile.y + Math.floor((tile.h - size.h) / 2)) / dpr;
+      const widthPx = size.w / dpr;
+      const heightPx = size.h / dpr;
+      st.left = `${leftPx}px`;
+      st.top = `${topPx}px`;
+      st.width = `${widthPx}px`;
+      st.height = `${heightPx}px`;
+      const isFocused = mode !== "tiled" && k === active;
+      const isThumb = mode !== "tiled" && k !== active;
+      c.classList?.toggle("is-focused", isFocused);
+      c.classList?.toggle("is-thumb", isThumb);
+      c.classList?.toggle("is-hovered", isThumb && hoveredStream === i);
+      nextSteady[k] = { stream: i, x: leftPx, y: topPx, w: widthPx, h: heightPx };
+      if (isThumb) {
+        const displayIdx = this.shown[i];
+        this.showTileBadge(i, `${displayIdx + 1}`, leftPx, topPx);
+      } else {
+        this.hideTileBadge(i);
+      }
     });
+    this.steadyTiles = nextSteady;
+    this.syncStageDivider(dividerX === null ? null : dividerX / dpr);
     ss.left = ss.top = "";
     if (snap && !this.nativeScale) {
       // 1:1 显示时左上角要落在整数设备像素上：差半个像素浏览器也会插值，文字又糊了
@@ -1197,8 +1284,244 @@ export class RemoteSession implements GamepadTarget {
   /** 指针（屏幕坐标）在主窗口里的第几路画面上的哪里：落在缝里、外面时是最近的那一路的边上 */
   private locate(x: number, y: number): { x: number; y: number; stream: number } {
     const main = this.mainStreams;
-    const hit = hitTest(main.map((i) => this.canvases[i].getBoundingClientRect()), x, y);
+    const rects = this.mainClientRects(main);
+    const mode = this.effectiveMultiLayout(main.length);
+    if (mode === "stage" && rects.length > 1) {
+      const act = this.focusedMainIndex(main);
+      const hit = hitTest([rects[act]], x, y);
+      return hit ? { x: hit.x, y: hit.y, stream: main[act] } : { x: 0, y: 0, stream: main[act] ?? main[0] ?? 0 };
+    }
+    const hit = hitTest(rects, x, y);
     return hit ? { x: hit.x, y: hit.y, stream: main[hit.index] } : { x: 0, y: 0, stream: main[0] ?? 0 };
+  }
+
+  /** 主窗口里当前生效的多屏布局（仅在交互态、适应窗口且主窗口至少 2 块屏时启用幕前调度 / 焦点放大） */
+  private effectiveMultiLayout(count = this.mainStreams.length): MultiDisplayLayout {
+    if (count < 2 || this.nativeScale || !this.interactive) return "tiled";
+    return store.get().multiDisplayLayout ?? "tiled";
+  }
+
+  /** 在给定的显示器序号列表 `displayIndices` 中找出当前主屏的下标（按显示器名追踪，插拔不乱） */
+  private focusedDisplayIndex(displayIndices: number[]): number {
+    if (displayIndices.length === 0) return 0;
+    const wanted = this.focusedName ?? this.wantName;
+    if (wanted !== null) {
+      const k = displayIndices.findIndex((d) => this.displays[d]?.name === wanted);
+      if (k >= 0) return k;
+    }
+    return 0;
+  }
+
+  /** 主窗口 `main` 数组中当前焦点屏的下标 */
+  private focusedMainIndex(main = this.mainStreams): number {
+    return this.focusedDisplayIndex(main.map((i) => this.shown[i]));
+  }
+
+  /** 切换主窗口的焦点屏（幕前调度点击缩略图、焦点放大悬停/点击副屏） */
+  private setFocusedMain(mainIndex: number, immediateView = false) {
+    const main = this.mainStreams;
+    const stream = main[mainIndex];
+    const display = stream !== undefined ? this.displays[this.shown[stream]] : undefined;
+    if (!display) return;
+    if (this.focusedName === display.name) return;
+    this.clearFocusHover();
+    this.focusedName = display.name;
+    this.hoveredThumbStream = null;
+    this.focusCooldownUntil = performance.now() + FOCUS_COOLDOWN_MS;
+    this.releaseAll();
+    this.pulseLayoutAnim();
+    this.layout();
+    if (immediateView) this.updateView(true);
+    this.emit();
+  }
+
+  /** 各主窗口画面在浏览器视口坐标系下的稳态矩形（过渡动画中途不读 DOM 中间帧） */
+  private mainClientRects(main: number[]): { left: number; top: number; width: number; height: number }[] {
+    const steady = this.steadyTiles ?? [];
+    if (steady.length === main.length && steady.every((t, k) => t && t.stream === main[k])) {
+      const sr = this.screen.getBoundingClientRect();
+      return steady.map((t) => ({ left: sr.left + t.x, top: sr.top + t.y, width: t.w, height: t.h }));
+    }
+    return main.map((i) => this.canvases[i].getBoundingClientRect());
+  }
+
+  private setHoveredThumb(stream: number | null) {
+    if ((this.hoveredThumbStream ?? null) === stream) return;
+    this.hoveredThumbStream = stream;
+    this.canvases.forEach((c, i) => c.classList?.toggle("is-hovered", stream === i));
+    this.applyCursor();
+  }
+
+  private clearFocusHover() {
+    if (this.focusHoverTimer !== undefined) {
+      clearTimeout(this.focusHoverTimer);
+      this.focusHoverTimer = undefined;
+    }
+    this.focusHoverTarget = null;
+    this.focusHoverPoint = null;
+  }
+
+  private pulseLayoutAnim() {
+    this.screen.classList?.add("layout-anim");
+    clearTimeout(this.layoutAnimTimer);
+    this.layoutAnimTimer = window.setTimeout(() => {
+      this.layoutAnimTimer = undefined;
+      this.screen.classList?.remove("layout-anim");
+    }, LAYOUT_ANIM_MS);
+  }
+
+  private stopLayoutAnim() {
+    clearTimeout(this.layoutAnimTimer);
+    this.layoutAnimTimer = undefined;
+    this.screen.classList?.remove("layout-anim");
+  }
+
+  private syncStageDivider(xCss: number | null) {
+    if (xCss === null) {
+      if (this.stageDivider) this.stageDivider.style.display = "none";
+      return;
+    }
+    if (!this.stageDivider) {
+      if (typeof document === "undefined" || typeof this.screen.appendChild !== "function") return;
+      const el = document.createElement("div");
+      el.className = "stage-divider";
+      this.screen.appendChild(el);
+      this.stageDivider = el;
+    }
+    this.stageDivider.style.display = "";
+    this.stageDivider.style.left = `${xCss}px`;
+  }
+
+  private showTileBadge(stream: number, text: string, leftPx: number, topPx: number) {
+    if (typeof document === "undefined" || typeof this.screen.appendChild !== "function") return;
+    if (!this.tileBadges) this.tileBadges = [];
+    let el = this.tileBadges[stream];
+    if (!el) {
+      el = document.createElement("div");
+      el.className = "remote-tile-badge";
+      this.screen.appendChild(el);
+      this.tileBadges[stream] = el;
+    }
+    el.textContent = text;
+    el.style.display = "";
+    el.style.left = `${leftPx + 6}px`;
+    el.style.top = `${topPx + 6}px`;
+  }
+
+  private hideTileBadge(stream: number) {
+    const el = this.tileBadges?.[stream];
+    if (el) el.style.display = "none";
+  }
+
+  /**
+   * 捕获阶段监听主窗口鼠标事件，处理幕前调度（点击侧栏缩略图切屏）与焦点放大（悬停 90ms / 点击副屏放大）。
+   * 放在捕获阶段以便在 RemoteInput 收到前拦截侧栏点击，防止误穿透到被控端
+   */
+  private bindMultiPointer() {
+    if (typeof this.screen.addEventListener !== "function") return;
+    this.multiAbort?.abort();
+    this.multiAbort = new AbortController();
+    const opts: AddEventListenerOptions = { capture: true, signal: this.multiAbort.signal };
+
+    this.screen.addEventListener("pointermove", (e: PointerEvent) => {
+      this.handleMultiPointerMove(e);
+    }, opts);
+    this.screen.addEventListener("pointerdown", (e: PointerEvent) => {
+      this.handleMultiPointerDown(e);
+    }, opts);
+    this.screen.addEventListener("pointerup", (e: PointerEvent) => {
+      if (!this.swallowMultiUp) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.buttons === 0) this.swallowMultiUp = false;
+    }, opts);
+    this.screen.addEventListener("wheel", (e: WheelEvent) => {
+      const main = this.mainStreams;
+      const mode = this.effectiveMultiLayout(main.length);
+      if (mode !== "stage" || this.input.relative || this.input.gamePaused) return;
+      const hit = hitTestInside(this.mainClientRects(main), e.clientX, e.clientY);
+      if (hit !== null && hit.index !== this.focusedMainIndex(main)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, { ...opts, passive: false });
+    this.screen.addEventListener("pointerleave", () => {
+      this.clearFocusHover();
+      this.setHoveredThumb(null);
+    }, { signal: this.multiAbort.signal });
+  }
+
+  /** 处理幕前调度 / 焦点放大下的指针移动（独立成方法，便于单元测试直接调用） */
+  private handleMultiPointerMove(e: Pick<PointerEvent, "clientX" | "clientY" | "buttons" | "stopPropagation">) {
+    const main = this.mainStreams;
+    const mode = this.effectiveMultiLayout(main.length);
+    if (mode === "tiled" || this.input.relative || this.input.gamePaused) {
+      this.clearFocusHover();
+      this.setHoveredThumb(null);
+      return;
+    }
+    const active = this.focusedMainIndex(main);
+    const hit = hitTestInside(this.mainClientRects(main), e.clientX, e.clientY);
+    const overThumb = hit !== null && hit.index !== active;
+
+    if (mode === "stage") {
+      this.clearFocusHover();
+      if (overThumb && e.buttons === 0) {
+        this.setHoveredThumb(main[hit.index]);
+        e.stopPropagation();
+      } else {
+        this.setHoveredThumb(null);
+      }
+      return;
+    }
+
+    // focus 模式：按住鼠标键拖拽时冻结布局、放行坐标以支持跨屏拖放窗口
+    if (e.buttons !== 0) {
+      this.clearFocusHover();
+      this.setHoveredThumb(null);
+      return;
+    }
+    if (!overThumb) {
+      this.clearFocusHover();
+      this.setHoveredThumb(null);
+      return;
+    }
+    this.setHoveredThumb(main[hit.index]);
+    // 驻留防误触期间暂不把远端光标瞬移到角落小图；真正切换后会按当前位置补发 repoint
+    e.stopPropagation();
+    if (performance.now() < (this.focusCooldownUntil ?? 0)) return;
+    this.focusHoverPoint = { clientX: e.clientX, clientY: e.clientY };
+    if (this.focusHoverTarget === hit.index && this.focusHoverTimer !== undefined) return;
+    this.clearFocusHover();
+    this.focusHoverTarget = hit.index;
+    this.focusHoverPoint = { clientX: e.clientX, clientY: e.clientY };
+    const target = hit.index;
+    this.focusHoverTimer = window.setTimeout(() => {
+      this.focusHoverTimer = undefined;
+      if (this.disposed || this.effectiveMultiLayout() !== "focus" || this.input.relative || this.input.gamePaused) return;
+      const pt = this.focusHoverPoint;
+      this.focusHoverTarget = null;
+      this.focusHoverPoint = null;
+      this.setFocusedMain(target, false);
+      if (pt) this.input.repoint?.(pt);
+    }, FOCUS_DWELL_MS);
+  }
+
+  /** 处理幕前调度 / 焦点放大下的点击副屏缩略图：立即切为主屏并吞掉本次点击不穿透到远端 */
+  private handleMultiPointerDown(
+    e: Pick<PointerEvent, "clientX" | "clientY" | "preventDefault" | "stopPropagation">,
+  ) {
+    const main = this.mainStreams;
+    const mode = this.effectiveMultiLayout(main.length);
+    if (mode === "tiled" || this.input.relative || this.input.gamePaused) return;
+    const active = this.focusedMainIndex(main);
+    const hit = hitTestInside(this.mainClientRects(main), e.clientX, e.clientY);
+    if (hit === null || hit.index === active) return;
+    e.preventDefault();
+    e.stopPropagation();
+    this.swallowMultiUp = true;
+    this.setFocusedMain(hit.index, mode === "stage");
+    this.focus();
   }
 
   /** 指针（弹出窗口里的坐标）在那个窗口的画面上的哪里 */
@@ -1243,8 +1566,23 @@ export class RemoteSession implements GamepadTarget {
     if (vp && !this.nativeScale && infos.length === 1) {
       limits[main[0]] = viewMaxShort(infos[0].width, infos[0].height, vp.w, vp.h);
     } else if (vp && !this.nativeScale && infos.length > 1) {
-      const { tiles } = layoutTiles(placeDisplays(infos), vp);
-      infos.forEach((d, j) => (limits[main[j]] = viewMaxShort(d.width, d.height, tiles[j].w, tiles[j].h)));
+      const mode = this.effectiveMultiLayout(infos.length);
+      const placed = placeDisplays(infos);
+      const dpr = typeof devicePixelRatio === "number" && devicePixelRatio > 0 ? devicePixelRatio : 1;
+      if (mode === "stage") {
+        const activeIdx = this.focusedDisplayIndex(main.map((k) => ds[k]));
+        const { tiles } = layoutStage(placed, vp, activeIdx, dpr);
+        infos.forEach((d, j) => (limits[main[j]] = viewMaxShort(d.width, d.height, tiles[j].w, tiles[j].h)));
+      } else if (mode === "focus") {
+        // 焦点放大：每路按自身展开为主屏时的尺寸要分辨率，悬停切屏零编码器重建、零模糊过渡
+        infos.forEach((d, j) => {
+          const tile = layoutFocus(placed, vp, j, dpr).tiles[j];
+          limits[main[j]] = viewMaxShort(d.width, d.height, tile.w, tile.h);
+        });
+      } else {
+        const { tiles } = layoutTiles(placed, vp);
+        infos.forEach((d, j) => (limits[main[j]] = viewMaxShort(d.width, d.height, tiles[j].w, tiles[j].h)));
+      }
     }
     ds.forEach((display, k) => {
       const area = this.homeOf(display)?.viewport;
@@ -1450,7 +1788,11 @@ export class RemoteSession implements GamepadTarget {
   setInteractive(v: boolean) {
     this.interactive = v;
     this.input.interactive = v;
-    if (!v) this.releaseAll();
+    if (!v) {
+      this.clearFocusHover();
+      this.setHoveredThumb(null);
+      this.releaseAll();
+    }
     this.syncGamepads();
     this.layout();
   }
@@ -1496,9 +1838,12 @@ export class RemoteSession implements GamepadTarget {
     const d = this.displays[index];
     if (d && this.isPopped(index)) this.dockDisplay(index);
     if (!d || (!this.allDisplays && this.wantName === d.name && this.currentDisplay === index)) return;
+    this.clearFocusHover();
+    this.setHoveredThumb(null);
     this.releaseAll();
     this.allDisplays = false;
     this.wantName = d.name;
+    this.focusedName = d.name;
     this.updateView(true);
     this.emit();
   }
@@ -1508,11 +1853,16 @@ export class RemoteSession implements GamepadTarget {
     return this.displays.length > 1 && this.maxStreams > 1;
   }
 
-  /** 同时看对方所有的显示器（每个显示器一路画面，按它们在对方桌面上的位置拼在一起）/ 只看一个 */
+  /** 同时看对方所有的显示器（每个显示器一路画面，按选定的多屏布局显示）/ 只看一个 */
   setAllDisplays(on: boolean) {
     if (this.allDisplays === on) return;
+    this.clearFocusHover();
+    this.setHoveredThumb(null);
     this.releaseAll();
     this.allDisplays = on;
+    if (on && this.focusedName === null) {
+      this.focusedName = this.wantName ?? this.displays[this.currentDisplay]?.name ?? null;
+    }
     this.updateView(true);
     this.emit();
   }

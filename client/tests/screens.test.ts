@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
+import {
+  hitTest,
+  hitTestInside,
+  layoutFocus,
+  layoutMultiDisplays,
+  layoutStage,
+  layoutTiles,
+  placeDisplays,
+  type Rect,
+} from "../src/lib/screens.ts";
 
 const d = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
 
@@ -68,4 +77,116 @@ test("指针落在哪一路画面上：里面就是它，缝里、外面时找�
   // 外面：最近的那一块的边上
   assert.deepEqual(hitTest(rects, -20, 120), { index: 0, x: 0, y: 1 });
   assert.equal(hitTest([], 0, 0), null);
+});
+
+function hasOverlap(tiles: Rect[]): boolean {
+  for (let i = 0; i < tiles.length; i++) {
+    for (let j = i + 1; j < tiles.length; j++) {
+      const a = tiles[i];
+      const b = tiles[j];
+      if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) return true;
+    }
+  }
+  return false;
+}
+
+function insideArea(tiles: Rect[], w: number, h: number): boolean {
+  return tiles.every(
+    (t) =>
+      Number.isInteger(t.x)
+      && Number.isInteger(t.y)
+      && Number.isInteger(t.w)
+      && Number.isInteger(t.h)
+      && t.w >= 1
+      && t.h >= 1
+      && t.x >= 0
+      && t.y >= 0
+      && t.x + t.w <= w
+      && t.y + t.h <= h,
+  );
+}
+
+test("幕前调度：左侧放其余显示器缩略图、右侧放主舞台，互不重叠且主屏远大于平铺", () => {
+  const placed = placeDisplays([d(0, 0, 1920, 1080), d(1920, 0, 1920, 1080), d(3840, 0, 1920, 1080)]);
+  const area = { w: 1920, h: 1080 };
+  const tiled = layoutTiles(placed, area);
+  const stage = layoutStage(placed, area, 1);
+
+  assert.equal(stage.active, 1);
+  assert.ok(stage.dividerX !== null && stage.dividerX > 0);
+  assert.equal(hasOverlap(stage.tiles), false);
+  assert.equal(insideArea(stage.tiles, area.w, area.h), true);
+  // 主舞台在分割线右侧，其余缩略图在分割线左侧且垂直排列
+  assert.ok(stage.tiles[1].x > stage.dividerX);
+  assert.ok(stage.tiles[0].x + stage.tiles[0].w < stage.dividerX);
+  assert.ok(stage.tiles[2].x + stage.tiles[2].w < stage.dividerX);
+  assert.ok(stage.tiles[0].y + stage.tiles[0].h < stage.tiles[2].y);
+  // 主舞台面积显著大于平铺模式下单屏面积
+  assert.ok(stage.tiles[1].w * stage.tiles[1].h > tiled.tiles[1].w * tiled.tiles[1].h * 3);
+});
+
+test("焦点放大：双屏左右 / 上下、三屏横排、四屏 2×2 均互不重叠且按相对方向挤到角落", () => {
+  const area = { w: 1920, h: 1080 };
+
+  // 双屏左右：焦点在左，右屏挤到右下角；焦点在右，左屏挤到左下角
+  const dualH = placeDisplays([d(0, 0, 1920, 1080), d(1920, 0, 1920, 1080)]);
+  const focusL = layoutFocus(dualH, area, 0);
+  assert.equal(hasOverlap(focusL.tiles), false);
+  assert.equal(insideArea(focusL.tiles, area.w, area.h), true);
+  assert.ok(focusL.tiles[0].w > focusL.tiles[1].w * 3);
+  assert.ok(focusL.tiles[1].x > focusL.tiles[0].x + focusL.tiles[0].w);
+  assert.ok(focusL.tiles[1].y > area.h / 2);
+
+  const focusR = layoutFocus(dualH, area, 1);
+  assert.equal(hasOverlap(focusR.tiles), false);
+  assert.equal(insideArea(focusR.tiles, area.w, area.h), true);
+  assert.ok(focusR.tiles[0].x + focusR.tiles[0].w < focusR.tiles[1].x);
+
+  // 双屏上下：焦点在下，上屏挤到顶部边缘
+  const dualV = placeDisplays([d(0, 0, 1920, 1080), d(0, 1080, 1920, 1080)]);
+  const focusBottom = layoutFocus(dualV, area, 1);
+  assert.equal(hasOverlap(focusBottom.tiles), false);
+  assert.equal(insideArea(focusBottom.tiles, area.w, area.h), true);
+  assert.ok(focusBottom.tiles[0].y + focusBottom.tiles[0].h < focusBottom.tiles[1].y);
+
+  // 三屏横排：焦点在中间，左屏挤到左角，右屏挤到右角
+  const triple = placeDisplays([d(0, 0, 1920, 1080), d(1920, 0, 1920, 1080), d(3840, 0, 1920, 1080)]);
+  const focusMid = layoutFocus(triple, area, 1);
+  assert.equal(hasOverlap(focusMid.tiles), false);
+  assert.equal(insideArea(focusMid.tiles, area.w, area.h), true);
+  assert.ok(focusMid.tiles[0].x + focusMid.tiles[0].w < focusMid.tiles[1].x);
+  assert.ok(focusMid.tiles[2].x > focusMid.tiles[1].x + focusMid.tiles[1].w);
+
+  // 四屏 2×2：任意一屏为焦点，其余三屏互不重叠且位于各自相对方位
+  const quad = placeDisplays([
+    d(0, 0, 1920, 1080),
+    d(1920, 0, 1920, 1080),
+    d(0, 1080, 1920, 1080),
+    d(1920, 1080, 1920, 1080),
+  ]);
+  for (let active = 0; active < 4; active++) {
+    const q = layoutFocus(quad, area, active);
+    assert.equal(hasOverlap(q.tiles), false, `2×2 active=${active} 不能重叠`);
+    assert.equal(insideArea(q.tiles, area.w, area.h), true, `2×2 active=${active} 需在窗口内`);
+  }
+  const q0 = layoutFocus(quad, area, 0);
+  // 左上为焦点：右上在顶右、右下在底右、左下在底左
+  assert.ok(q0.tiles[1].y < q0.tiles[3].y);
+  assert.ok(q0.tiles[2].x < q0.tiles[3].x);
+  assert.ok(q0.tiles[2].y > q0.tiles[0].y + q0.tiles[0].h);
+});
+
+test("hitTestInside 只在矩形内部命中，空白黑边返回 null；原始大小下新布局自动退回平铺", () => {
+  const rects = [
+    { left: 10, top: 20, width: 100, height: 50 },
+    { left: 200, top: 20, width: 300, height: 200 },
+  ];
+  assert.deepEqual(hitTestInside(rects, 60, 45), { index: 0, x: 0.5, y: 0.5 });
+  assert.equal(hitTestInside(rects, 150, 45), null);
+  assert.equal(hitTestInside(rects, 5, 5), null);
+
+  const placed = placeDisplays([d(0, 0, 1920, 1080), d(1920, 0, 1920, 1080)]);
+  const nativeStage = layoutMultiDisplays("stage", placed, null, 0, 2);
+  assert.equal(nativeStage.active, -1);
+  assert.equal(nativeStage.w, 7680);
 });
