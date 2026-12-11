@@ -5,6 +5,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { AppInfo, Codec, HostState, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
+import { MULTI_DISPLAY_LAYOUTS, type MultiDisplayLayout } from "./screens";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { RemoteSession } from "./session";
@@ -96,6 +97,8 @@ interface State {
   localCursor: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
+  /** 同时显示所有显示器时的布局方式（所有会话通用，见 screens.ts） */
+  multiDisplayLayout: MultiDisplayLayout;
   windowsModifiers: ModifierMap;
 }
 
@@ -105,6 +108,7 @@ const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
+const MULTI_DISPLAY_LAYOUT_KEY = "airhand.multiDisplayLayout";
 
 /** 上次选的画面增强（读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
@@ -132,6 +136,16 @@ export function loadScrollStyle(): ScrollStyle {
     return SCROLL_STYLES.find((m) => m === v) ?? "auto";
   } catch {
     return "auto";
+  }
+}
+
+/** 同时显示所有显示器时的布局方式（读不到就是平铺拼接） */
+export function loadMultiDisplayLayout(): MultiDisplayLayout {
+  try {
+    const v = globalThis.localStorage?.getItem(MULTI_DISPLAY_LAYOUT_KEY);
+    return MULTI_DISPLAY_LAYOUTS.find((m) => m === v) ?? "tiled";
+  } catch {
+    return "tiled";
   }
 }
 
@@ -175,6 +189,7 @@ let state: State = {
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
+  multiDisplayLayout: loadMultiDisplayLayout(),
   windowsModifiers: readModifiers(),
 };
 
@@ -289,6 +304,13 @@ export const store = {
     if (scrollStyle === state.scrollStyle) return;
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     set({ scrollStyle });
+  },
+  /** 同时显示所有显示器时的布局方式：记下来，所有会话马上按新布局重排 */
+  setMultiDisplayLayout: (multiDisplayLayout: MultiDisplayLayout) => {
+    if (multiDisplayLayout === state.multiDisplayLayout) return;
+    saveLocal(MULTI_DISPLAY_LAYOUT_KEY, multiDisplayLayout);
+    set({ multiDisplayLayout });
+    for (const s of state.sessions.filter(isDesktop)) s.refreshLayout(true);
   },
 
   // ── 标签 ──
