@@ -304,7 +304,8 @@ export class RemoteSession implements GamepadTarget {
   private focusHoverTimer: number | undefined;
   private focusHoverPoint: { clientX: number; clientY: number } | null = null;
   private focusCooldownUntil = 0;
-  private swallowMultiUp = false;
+  /** 缩略图切屏由本地处理。RemoteInput 会从移动事件的 buttons 推断按下，需拦截整个手势。 */
+  private readonly thumbnailPointers = new Set<number>();
   /** 幕前调度下正在从主舞台按住鼠标拖拽（松手事件交给 RemoteInput 后再清，避免 pointerup 瞬间坐标跳回主舞台） */
   private stageDragging = false;
   /** 幕前调度拖拽中最近一次命中的主窗口下标（经过缝隙或贴边拖拽时保持粘性） */
@@ -1451,17 +1452,28 @@ export class RemoteSession implements GamepadTarget {
     const opts: AddEventListenerOptions = { capture: true, signal: this.multiAbort.signal };
 
     this.screen.addEventListener("pointermove", (e: PointerEvent) => {
+      if (this.thumbnailPointers.has(e.pointerId)) {
+        if (e.buttons !== 0) {
+          e.stopPropagation();
+          return;
+        }
+        // 捕获失败且在窗口外松开时，恢复正常悬停。
+        this.thumbnailPointers.delete(e.pointerId);
+      }
       this.handleMultiPointerMove(e);
     }, opts);
     this.screen.addEventListener("pointerdown", (e: PointerEvent) => {
+      // 指针 ID 可复用，新按下不能沿用上次丢失的松开事件。
+      this.thumbnailPointers.delete(e.pointerId);
       this.handleMultiPointerDown(e);
     }, opts);
-    this.screen.addEventListener("pointerup", (e: PointerEvent) => {
-      if (!this.swallowMultiUp) return;
+    const finishThumbnailPointer = (e: PointerEvent) => {
+      if (!this.thumbnailPointers.delete(e.pointerId)) return;
       e.preventDefault();
       e.stopPropagation();
-      if (e.buttons === 0) this.swallowMultiUp = false;
-    }, opts);
+    };
+    this.screen.addEventListener("pointerup", finishThumbnailPointer, opts);
+    this.screen.addEventListener("pointercancel", finishThumbnailPointer, opts);
     // 冒泡阶段监听（注册在 RemoteInput 之后）：确保 RemoteInput 先用拖拽态坐标发完松手事件，再结束拖拽态
     this.screen.addEventListener("pointerup", (e: PointerEvent) => {
       this.handleMultiPointerUp(e);
@@ -1563,7 +1575,7 @@ export class RemoteSession implements GamepadTarget {
 
   /** 处理幕前调度 / 焦点放大下的点击副屏缩略图：立即切为主屏并吞掉本次点击不穿透到远端 */
   private handleMultiPointerDown(
-    e: Pick<PointerEvent, "clientX" | "clientY" | "preventDefault" | "stopPropagation">,
+    e: Pick<PointerEvent, "pointerId" | "clientX" | "clientY" | "preventDefault" | "stopPropagation">,
   ) {
     const main = this.mainStreams;
     const mode = this.effectiveMultiLayout(main.length);
@@ -1576,7 +1588,8 @@ export class RemoteSession implements GamepadTarget {
       this.clearStageDrag();
       e.preventDefault();
       e.stopPropagation();
-      this.swallowMultiUp = true;
+      this.thumbnailPointers.add(e.pointerId);
+      try { this.screen.setPointerCapture(e.pointerId); } catch { /* 指针已失效 */ }
       this.setFocusedMain(hit.index, mode === "stage");
       this.focus();
       return;

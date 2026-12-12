@@ -59,7 +59,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const calls: any[] = [];
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", decoders: ["h264"] };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, AbortController,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, hitTestInside, layoutFocus, layoutMultiDisplays, layoutStage, layoutTiles, placeDisplays, RemoteInput, IS_MAC: false, IS_WINDOWS: false, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState },
@@ -101,7 +101,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     newCanvas(home: any) { const c: any = fakeCanvas(); c.home = home; return c; },
     popouts: new Map(), opening: new Map(), cursorCss: new WeakMap(),
     view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {} }, frames: [{ w: 16, h: 9 }],
-    input: { reset() {} },
+    input: { reset() {} }, thumbnailPointers: new Set<number>(),
     cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
     onlineAt: -1, attemptAt: 0, retries: 0, dismissedTips: new Set(),
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
@@ -864,6 +864,62 @@ test("对方电脑被标记成 Windows To Go 的提示：不盖住别的提示�
   other.onEvent({ type: "notice", notice: { kind: "windowsToGo" } });
   assert.equal(other.notice?.kind, "noDisplays");
 });
+
+for (const layout of ["stage", "focus"]) {
+  test(`${layout}：缩略图按下后移动、松开都不穿透，取消或丢失松开事件后可继续操作`, () => {
+    const h = sessionHarness();
+    const s = h.session;
+    h.store.multiDisplayLayout = layout;
+    const capture = new Map<string, Function>();
+    const bubble = new Map<string, Function[]>();
+    const captured: number[] = [];
+    const buttonsSent: boolean[] = [];
+    s.screen.focus = () => {};
+    s.screen.addEventListener = (type: string, fn: Function, opts: any) => {
+      if (opts?.capture) capture.set(type, fn);
+      else bubble.set(type, [...(bubble.get(type) ?? []), fn]);
+    };
+    s.screen.setPointerCapture = (id: number) => captured.push(id);
+    Object.assign(s, {
+      interactive: true, scaleMode: "fit", shown: [0, 1], canvasHome: [null, null],
+      displays: [{ name: "A" }, { name: "B" }], canvases: [fakeCanvas(), fakeCanvas()],
+      steadyTiles: [0, 1].map(stream => ({ stream, x: stream * 100, y: 0, w: 100, h: 100 })),
+      layout() {}, updateView() {}, applyCursor() {},
+    });
+    s.input = new RemoteInput(s.screen, () => true, () => {}, (x, y) => s.locate(x, y));
+    s.input.interactive = true;
+    s.input.enqueue = (events: any[]) => {
+      for (const e of events) if (e.type === "mouseButton") buttonsSent.push(e.down);
+    };
+    s.bindMultiPointer();
+    const blocked = (type: string, x: number, buttons: number, pointerId = 7) => {
+      let stopped = false;
+      const event = { clientX: x, clientY: 50, buttons, pointerId,
+        preventDefault() {}, stopPropagation() { stopped = true; } };
+      capture.get(type)!(event);
+      if (!stopped) for (const fn of bubble.get(type) ?? []) fn(event);
+      return stopped;
+    };
+    assert.equal(blocked("pointerdown", 150, 1), true);
+    assert.equal(s.focusedName, "B");
+    assert.equal(blocked("pointermove", 151, 1), true);
+    assert.equal(s.stageDragging, false);
+    assert.deepEqual(captured, [7]);
+    assert.equal(blocked("pointermove", 151, 0, 8), false);
+    assert.equal(blocked("pointerup", 250, 0), true);
+    assert.equal(blocked("pointerup", 150, 0), false);
+    assert.equal(blocked("pointerdown", 50, 1), true);
+    assert.equal(blocked("pointercancel", 50, 0), true);
+    assert.equal(blocked("pointermove", 50, 0), false);
+    assert.deepEqual(buttonsSent, []);
+    assert.equal(blocked("pointerdown", 150, 1), true);
+    assert.equal(blocked("pointerdown", 150, 1), false);
+    assert.equal(blocked("pointermove", 50, 1), false);
+    assert.equal(blocked("pointerup", 50, 0), false);
+    assert.deepEqual(buttonsSent, [true, false]);
+    s.input.dispose();
+  });
+}
 
 test("多屏幕前调度：主舞台高清、左侧缩略图省流；点击左侧缩略图切屏不穿透且鼠标坐标始终落在主舞台", () => {
   const h = sessionHarness();
