@@ -17,6 +17,7 @@ import { LocalFiles } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
 import { errorText, gamepadHint, noticeText, problemText, sessionStateText } from "../lib/messages";
 import { CODEC_LABEL } from "../lib/presets";
+import { MULTI_DISPLAY_LAYOUTS } from "../lib/screens";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
@@ -190,6 +191,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   useSession(s);
   const [savingModifier, setSavingModifier] = useState(false);
   const windowsModifiers = useStore((st) => st.windowsModifiers);
+  const multiDisplayLayout = useStore((st) => st.multiDisplayLayout);
   const immersive = useStore((st) => st.immersive);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
@@ -394,7 +396,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       <label className="dd-item toggle">
                         <span>
                           {t("session.showAll")}
-                          <span className="muted small block">{t("session.showAllHint")}</span>
+                          <span className="muted small block">
+                            {t(`session.multiLayout.${multiDisplayLayout}.hint`)}
+                          </span>
                           {s.displays.length > s.maxStreams && (
                             <span className="muted small block">{t("session.showAllLimit", { n: s.maxStreams })}</span>
                           )}
@@ -409,6 +413,24 @@ export function SessionView({ s }: { s: RemoteSession }) {
                           }}
                         />
                       </label>
+                      <div className={`dd-layout ${s.allDisplays ? "" : "inactive"}`}>
+                        <div className="segmented" role="group" aria-label={t("session.multiLayout")}>
+                          {MULTI_DISPLAY_LAYOUTS.map((m) => (
+                            <button
+                              key={m}
+                              className={multiDisplayLayout === m ? "active" : ""}
+                              aria-pressed={s.allDisplays && multiDisplayLayout === m}
+                              onClick={() => {
+                                store.setMultiDisplayLayout(m);
+                                if (!s.allDisplays) s.setAllDisplays(true);
+                                s.focus();
+                              }}
+                            >
+                              {t(`session.multiLayout.${m}`)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                       <div className="dd-foot muted small">{t("session.popOutHint")}</div>
                     </>
                   )}

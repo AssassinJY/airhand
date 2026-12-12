@@ -1191,6 +1191,17 @@ kbd {
 .display-menu {
   width: 340px;
 }
+.dd-layout {
+  padding: 2px 10px 6px;
+}
+.dd-layout.inactive {
+  opacity: 0.78;
+}
+.dd-layout .segmented button {
+  height: 26px;
+  padding: 0 6px;
+  font-size: 12px;
+}
 /* 显示器菜单的一行：选它 + 右边放到单独窗口里 / 放回来的按钮 */
 .dd-row {
   display: flex;
@@ -2528,6 +2539,61 @@ label.row-title {
   display: block;
   position: absolute;
   image-rendering: auto;
+}
+/* 幕前调度 / 焦点放大模式下的主屏与副屏缩略图层次，以及切屏时的短过渡动画 */
+.remote-screen.layout-anim .remote-canvas {
+  transition:
+    left 190ms cubic-bezier(0.2, 0, 0, 1),
+    top 190ms cubic-bezier(0.2, 0, 0, 1),
+    width 190ms cubic-bezier(0.2, 0, 0, 1),
+    height 190ms cubic-bezier(0.2, 0, 0, 1);
+}
+.remote-canvas.is-focused {
+  z-index: 2;
+}
+.remote-canvas.is-thumb {
+  z-index: 1;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.18);
+  opacity: 0.88;
+}
+.remote-canvas.is-thumb.is-hovered {
+  box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.55);
+  opacity: 1;
+}
+.remote-screen.is-stage-dragging .remote-canvas.is-thumb.is-hovered {
+  box-shadow: 0 0 0 2px rgb(255 255 255 / 0.88);
+  opacity: 1;
+}
+.stage-divider {
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  width: 1px;
+  background: rgb(255 255 255 / 0.12);
+  pointer-events: none;
+  z-index: 1;
+}
+.remote-tile-badge {
+  position: absolute;
+  z-index: 3;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.65);
+  border: 1px solid rgb(255 255 255 / 0.16);
+  color: rgb(255 255 255 / 0.9);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+.remote-screen.layout-anim .remote-tile-badge {
+  transition:
+    left 190ms cubic-bezier(0.2, 0, 0, 1),
+    top 190ms cubic-bezier(0.2, 0, 0, 1);
 }
 .stage-overlay {
   position: absolute;
