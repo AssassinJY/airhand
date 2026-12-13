@@ -1063,6 +1063,10 @@ pub fn run() {
             clipboard_text,
             #[cfg(any(windows, target_os = "macos"))]
             shortcut_capture::set_shortcut_capture,
+            #[cfg(windows)]
+            shortcut_capture::set_shortcut_session,
+            #[cfg(windows)]
+            shortcut_capture::recover_shortcut_hook,
             set_fullscreen,
             window_fullscreen,
             warp_pointer,
@@ -1180,6 +1184,8 @@ pub fn run() {
                 shortcut_capture::release(window.label());
             }
             if window.label() == CONSOLE && matches!(event, WindowEvent::Destroyed) {
+                #[cfg(windows)]
+                shortcut_capture::shutdown();
                 on_console_destroyed(window.app_handle());
             }
         })

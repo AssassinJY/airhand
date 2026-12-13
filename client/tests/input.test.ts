@@ -613,3 +613,85 @@ test("平滑滚轮分次发送，保持总量，失焦时取消余量", async t 
   assert.equal(sent.length, count);
   input.dispose();
 });
+
+test("Windows native shortcuts preserve mapping, key order and capture boundaries", async (t) => {
+  t.mock.getter(globalThis, "navigator", () => ({ platform: "Win32" } as Navigator));
+  const moduleUrl = new URL("../src/lib/input.ts?windows-native", import.meta.url);
+  const { RemoteInput: WindowsInput } = await import(moduleUrl.href) as typeof import("../src/lib/input.ts");
+  const { canvas, fire } = fakeCanvas();
+  const display = { matches: () => true };
+  const windowHandlers = new Map<string, () => void>();
+  let hovering = true;
+  canvas.ownerDocument = {
+    elementFromPoint: () => display,
+    hasFocus: () => true,
+    addEventListener() {},
+    defaultView: {
+      addEventListener(name: string, handler: () => void) { windowHandlers.set(name, handler); },
+    },
+  };
+  canvas.contains = (el: unknown) => el === display;
+  canvas.querySelector = () => hovering ? display : null;
+  const sent: string[] = [];
+
+  const input = new WindowsInput(canvas, () => true, events => {
+    for (const e of events) if (e.type === "key") sent.push(e.code + (e.down ? "+" : "-"));
+  });
+  const channels: ((code: string, down: boolean) => void)[] = [];
+  let repairs = 0;
+  input.onShortcutLeak = () => { repairs++; };
+  const losses: (() => void)[] = [];
+  input.onShortcutCapture = (on, receive, lost) => {
+    if (on && receive && lost) { channels.push(receive); losses.push(lost); }
+  };
+  input.getModifierMap = () => ({ Meta: "Control", Alt: "Alt", Control: "Meta" });
+  input.interactive = true;
+  fire("pointerover", {});
+  const key = channels[0];
+  key("ControlLeft", true);
+  for (const code of ["Backquote", "Digit1", "Space", "KeyV"]) {
+    key(code, true);
+    key(code, false);
+  }
+  key("ControlLeft", false);
+  key("AltRight", true);
+  fire("pointerleave", {});
+  fire("pointerover", {});
+  key("Digit1", true); // stale message from previous capture
+  losses[0](); // stale channel close must not release the next capture
+  const next = channels[1];
+  next("AltRight", false);
+  next("Space", true);
+  next("Space", true);
+  windowHandlers.get("blur")!();
+  next("Digit1", true);
+  await Promise.resolve();
+  assert.deepEqual(sent, ["MetaLeft+", "Backquote+", "Backquote-", "Digit1+", "Digit1-",
+    "Space+", "Space-", "KeyV+", "KeyV-", "MetaLeft-", "AltRight+", "AltRight-",
+    "Space+", "Space+", "Space-"]);
+
+  assert.equal(repairs, 0);
+  fire("keydown", { code: "CapsLock", isTrusted: true });
+  assert.equal(repairs, 0); // blurred
+  // A native-only blur used to leave capturing=true and no live hook.
+  canvas.ownerDocument.activeElement = canvas;
+  windowHandlers.get("focus")!();
+  fire("keydown", { code: "AltRight", isTrusted: true });
+  fire("keydown", { code: "AltRight", isTrusted: true, repeat: true });
+  fire("keyup", { code: "AltRight" });
+  fire("keydown", { code: "KeyA", isTrusted: true });
+  fire("keyup", { code: "KeyA" });
+  assert.equal(repairs, 1);
+  channels[2]("ControlLeft", true);
+  losses[2]();
+  await new Promise(resolve => setTimeout(resolve, 125));
+  assert.equal(channels.length, 4);
+  channels[3]("CapsLock", true);
+  channels[3]("CapsLock", false);
+  losses[3]();
+  hovering = false;
+  await new Promise(resolve => setTimeout(resolve, 125));
+  assert.equal(channels.length, 4);
+  assert.deepEqual(sent.slice(-4), ["MetaLeft+", "MetaLeft-", "CapsLock+", "CapsLock-"]);
+  input.dispose();
+});

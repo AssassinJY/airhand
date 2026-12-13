@@ -89,7 +89,7 @@ export function physicalCode(e: KeyboardEvent): string {
 }
 
 /** 进入 / 退出游戏模式的快捷键：Ctrl+Alt+Shift+M */
-export function isLockShortcut(e: KeyboardEvent): boolean {
+export function isLockShortcut(e: Pick<KeyboardEvent, "code" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">): boolean {
   return e.code === "KeyM" && e.ctrlKey && e.altKey && e.shiftKey && !e.metaKey;
 }
 
@@ -212,10 +212,17 @@ export class RemoteInput {
     this.bind();
   }
 
-  onShortcutCapture?: (on: boolean) => void;
+  onShortcutCapture?: (on: boolean, receive?: (code: string, down: boolean) => void, lost?: () => void) => void;
+  onShortcutLeak?: () => void;
+  private isRecoveryKey(code: string, ctrl: boolean) {
+    if (code === "ControlLeft" || code === "ControlRight" || code === "CapsLock" || code === "AltRight") return true;
+    return (ctrl || this.pressed.has("ControlLeft") || this.pressed.has("ControlRight"))
+      && (code === "Backquote" || code === "Digit1" || code === "Space");
+  }
+  private captureId = 0;
   private capturing = false;
 
-  private capture(on: boolean) {
+  private capture(on: boolean, nativeReleased = false) {
     if (!this.onShortcutCapture || this.capturing === on) return;
     this.capturing = on;
     if (on) this.focus();
@@ -226,7 +233,31 @@ export class RemoteInput {
       this.swallowed.clear();
       this.cancelEscHold();
     }
-    this.onShortcutCapture(on);
+    // An old native channel may still drain after a quick leave and re-entry.
+    const id = ++this.captureId;
+    if (nativeReleased) return;
+    this.onShortcutCapture(on, on && IS_WINDOWS ? (code, down) => {
+      if (id !== this.captureId || !this.capturing || !this._interactive || !this.connected()) return;
+      if (!down) {
+        if (this.pressed.has(code) || this.swallowed.has(code)) this.keyUp(code);
+        return;
+      }
+      const held = (name: string) => this.pressed.has(name + "Left") || this.pressed.has(name + "Right");
+      const lock = isLockShortcut({ code, ctrlKey: held("Control"), altKey: held("Alt"),
+        shiftKey: held("Shift"), metaKey: held("Meta") });
+      this.keyDown(code, this.pressed.has(code) || this.swallowed.has(code), false, lock);
+    } : undefined, () => {
+      // Never release a newer owner when an old native channel closes.
+      if (id !== this.captureId || !this.capturing) return;
+      this.capture(false, true);
+      const released = this.captureId;
+      setTimeout(() => {
+        const doc = this.doc;
+        if (released !== this.captureId || this.abort.signal.aborted || !this._interactive ||
+            !this.connected() || !doc?.hasFocus() || doc.activeElement !== this.canvas) return;
+        if (this.locked || this.canvas.querySelector(".remote-canvas:hover")) this.capture(true);
+      }, 80);
+    });
   }
 
   get interactive() { return this._interactive; }
@@ -631,54 +662,66 @@ export class RemoteInput {
       e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
-      if (!this.pressed.size) {
-        this.chordMap = this.getModifierMap?.();
-        this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
+      // A trusted DOM shortcut during capture indicates a missed native event.
+      if (this.capturing && e.isTrusted && !e.repeat && this.isRecoveryKey(code, e.ctrlKey)) {
+        this.onShortcutLeak?.();
       }
-      if (paste) {
-        this.pressed.add(code);
-        setTimeout(() => this.enqueue([{ type: "key", code, down: true }], true), 0);
-        return;
-      }
-      if (isLockShortcut(e)) {
-        if (!e.repeat) this.toggleGame();
-        this.swallowed.add(code);
-        return;
-      }
-      // 锁定时的 Esc（全屏时浏览器不再用它解除锁定）：照常发给对方，按住够久就解除，松开之前不发自动重复
-      if (code === "Escape" && (this.escHeld || this.locked)) {
-        if (e.repeat) return;
-        this.holdEsc();
-      }
-      if (IS_MAC && code === "CapsLock") return this.tapCaps();
-      if (e.repeat && !this.pressed.has(code)) return;
-      const alreadyHeld = this.heldByOtherKey(code);
-      this.pressed.add(code);
-      if (alreadyHeld) return;
-      this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
+      this.keyDown(code, e.repeat, paste, isLockShortcut(e));
     });
     on("keyup", e => {
       if (!this._interactive || (this.onShortcutCapture && !this.capturing)) return;
       e.preventDefault(); e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
-      if (this.swallowed.delete(code)) return;
-      if (code === "Escape") this.cancelEscHold();
-      if (IS_MAC && code === "CapsLock") return this.tapCaps();
-      this.pressed.delete(code);
-      const events: InputEvent[] = [];
-      if (IS_MAC && META_KEYS.has(code)) {
-        for (const held of this.pressed) {
-          if (MODIFIERS.has(held)) continue;
-          this.pressed.delete(held);
-          events.push({ type: "key", code: held, down: false });
-        }
-      }
-      if (!this.heldByOtherKey(code)) events.push({ type: "key", code: this.outgoingCode(code), down: false });
-      this.enqueue(events, true);
+      this.keyUp(code);
     });
     doc?.defaultView?.addEventListener("blur", () => this.capture(false), { signal });
     on("blur", () => { this.capture(false); this.cancelEscHold(); this.releaseAll(); });
+  }
+
+  private keyDown(code: string, repeat: boolean, paste: boolean, lock: boolean) {
+    if (!this.pressed.size) {
+      this.chordMap = this.getModifierMap?.();
+      this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
+    }
+    if (paste) {
+      this.pressed.add(code);
+      setTimeout(() => this.enqueue([{ type: "key", code, down: true }], true), 0);
+      return;
+    }
+    if (lock || this.swallowed.has(code)) {
+      if (!repeat) this.toggleGame();
+      this.swallowed.add(code);
+      return;
+    }
+    // 锁定时的 Esc（全屏时浏览器不再用它解除锁定）：照常发给对方，按住够久就解除，松开之前不发自动重复
+    if (code === "Escape" && (this.escHeld || this.locked)) {
+      if (repeat) return;
+      this.holdEsc();
+    }
+    if (IS_MAC && code === "CapsLock") return this.tapCaps();
+    if (repeat && !this.pressed.has(code)) return;
+    const alreadyHeld = this.heldByOtherKey(code);
+    this.pressed.add(code);
+    if (alreadyHeld) return;
+    this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
+  }
+
+  private keyUp(code: string) {
+    if (this.swallowed.delete(code)) return;
+    if (code === "Escape") this.cancelEscHold();
+    if (IS_MAC && code === "CapsLock") return this.tapCaps();
+    this.pressed.delete(code);
+    const events: InputEvent[] = [];
+    if (IS_MAC && META_KEYS.has(code)) {
+      for (const held of this.pressed) {
+        if (MODIFIERS.has(held)) continue;
+        this.pressed.delete(held);
+        events.push({ type: "key", code: held, down: false });
+      }
+    }
+    if (!this.heldByOtherKey(code)) events.push({ type: "key", code: this.outgoingCode(code), down: false });
+    this.enqueue(events, true);
   }
 
   private heldByOtherKey(code: string) {

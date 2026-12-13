@@ -419,8 +419,11 @@ export class RemoteSession implements GamepadTarget {
       this.emit();
     };
     if ((IS_MAC || IS_WINDOWS) && api.setShortcutCapture) {
-      input.onShortcutCapture = on => {
-        void api.setShortcutCapture!(label, on).catch(console.error);
+      if (IS_WINDOWS) {
+        input.onShortcutLeak = () => { void api.recoverShortcutHook?.(this.id, label).catch(console.error); };
+      }
+      input.onShortcutCapture = (on, receive, lost) => {
+        void api.setShortcutCapture!(this.id, label, on, receive, lost).catch(console.error);
       };
     }
     input.getWheelSettings = () => ({
@@ -465,7 +468,13 @@ export class RemoteSession implements GamepadTarget {
   };
   getVersion = () => this.version;
 
+  private shortcutSession = false;
   private emit() {
+    const connected = this.sid !== null && !this.disposed;
+    if (IS_WINDOWS && this.shortcutSession !== connected) {
+      this.shortcutSession = connected;
+      void api.setShortcutSession?.(this.id, connected).catch(console.error);
+    }
     // 弹出窗口里的画面：连着的时候就能操作（主窗口的由 CanvasHost 管，见 setInteractive）
     const live = this.state === "live" && !this.disposed;
     for (const d of this.popouts.values()) if (d.input.interactive !== live) d.input.interactive = live;
