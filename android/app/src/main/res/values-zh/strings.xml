@@ -25,6 +25,9 @@
     <string name="off">关</string>
     <string name="unknown_device">未知设备</string>
     <string name="connect">连接</string>
+    <string name="control">远程控制</string>
+    <string name="view_only">仅观看</string>
+    <string name="view_only_hint">只看画面、听声音，不操作对方设备，也不同步剪贴板。</string>
     <string name="connecting">连接中…</string>
     <string name="disconnect">断开</string>
     <string name="hardware">硬件</string>
@@ -353,6 +356,13 @@
     <string name="scroll_section_touch">屏幕双指滑动</string>
     <string name="menu_clipboard">剪贴板</string>
     <string name="menu_displays">显示器</string>
+    <string name="extension_toggle">无线扩展屏</string>
+    <string name="extension_off">把这台设备用作电脑的第二块屏幕，电脑原来的屏幕照常使用</string>
+    <string name="extension_starting">正在添加独立显示器，画面会自动切换</string>
+    <string name="extension_on">可以从电脑把窗口拖到这里。在电脑的显示设置中调整屏幕位置。关闭后返回原画面</string>
+    <string name="extension_privacy">请先关闭防窥模式</string>
+    <string name="extension_failed">无线扩展屏未能启动。请确认电脑有亮着的主屏，并在显示设置中检查是否为扩展模式，然后重试</string>
+    <string name="extension_unavailable_mac">这台 Mac 无法创建虚拟显示器</string>
     <string name="menu_fit">适应屏幕</string>
     <string name="menu_fit_desc">将放大后的画面恢复为适应屏幕大小</string>
     <string name="menu_to_landscape">切到横屏</string>
@@ -570,7 +580,9 @@
 
     <!-- 被控端的提示 -->
     <string name="notice_no_displays">对方没有可采集的显示器</string>
-    <string name="notice_wayland">对方电脑是 Wayland 桌面：目前只能采集和操作 X11（XWayland）程序。请在对方电脑的登录界面改用 X11（Xorg）会话</string>
+    <string name="notice_wayland">Wayland 屏幕共享失败。请在对方电脑上检查桌面门户、PipeWire 和 gstreamer1.0-pipewire，然后重新连接</string>
+    <string name="notice_wayland_waiting">正在等待对方在系统对话框中选择屏幕并允许共享</string>
+    <string name="notice_wayland_input">对方的 Wayland 桌面没有授予完整的键鼠权限。如需操作，请重新连接，并在系统允许时勾选键盘和鼠标</string>
     <string name="notice_capture_failed">对方的屏幕采集失败，正在重试：%1$s</string>
     <string name="notice_audio_failed">对方无法采集声音：%1$s</string>
     <string name="notice_android_no_input">对方手机没有开启 Airhand 的“远程操作”（无障碍服务），只能看不能操作</string>
@@ -599,6 +611,7 @@
     <string name="problem_pairing_unavailable">对方暂停了配对（有人多次输错配对码）：请对方换一个配对码</string>
     <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的 Airhand</string>
     <string name="problem_peer_incompatible_update_peer">与对方设备的版本不兼容：对方较旧，请对方更新 Airhand</string>
+    <string name="problem_application_unavailable">对方设备不支持远程应用。</string>
     <string name="problem_terminal_unavailable">对方没有开启远程终端（请对方在 Airhand 的设置 → 本机里打开“允许远程终端”），或者那台设备（手机）不支持</string>
     <string name="problem_host_ended">对方结束了会话</string>
     <string name="problem_host_unresponsive">对方无响应</string>

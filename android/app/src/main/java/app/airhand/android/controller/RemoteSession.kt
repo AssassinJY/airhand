@@ -10,6 +10,7 @@ import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
 import app.airhand.android.core.DisplayInfo
+import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.EncoderInfo
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.HostHello
@@ -67,13 +68,16 @@ class RemoteSession(
     private val app: AirhandApp,
     val code: String,
     resume: String?,
-    /** 只看画面（电视）：不发送任何输入 */
-    val viewOnly: Boolean,
+    val mode: Mode,
     /** 之前记下的对方公钥（我的设备）：只认它，对不上是 hostKeyChanged。null：第一次连 */
     hostKey: String? = null,
     /** 配对码（对方要求配对、或者对方的身份变了要重新配对时用户输入的），只用于这一次连接 */
     pairing: String? = null,
 ) {
+    /** 电视原本就支持手柄，和在握手中明确禁止所有操作的「仅观看」不同。 */
+    enum class Mode { CONTROL, VIEW_ONLY, TV }
+    val viewOnly get() = mode == Mode.VIEW_ONLY
+
     sealed interface Phase {
         data object Connecting : Phase
         data object Live : Phase
@@ -96,6 +100,8 @@ class RemoteSession(
     val hello = MutableStateFlow<HostHello?>(null)
     val displays = MutableStateFlow<List<DisplayInfo>>(emptyList())
     val currentDisplay = MutableStateFlow(0)
+    val extensionState = MutableStateFlow<ExtensionState?>(null)
+    @Volatile private var extensionWanted = false
     val encoder = MutableStateFlow<EncoderInfo?>(null)
     val stats = MutableStateFlow<Stats?>(null)
     val decoderStats = MutableStateFlow<DecoderStats?>(null)
@@ -144,7 +150,7 @@ class RemoteSession(
     val gamepadDetail = MutableStateFlow<String?>(null)
 
     /** 把这里的手柄插到对方电脑上（开关，默认开） */
-    val gamepadEnabled = MutableStateFlow(true)
+    val gamepadEnabled = MutableStateFlow(!viewOnly)
 
     /** 这里用过的手柄（界面列出来；由会话界面的 [Gamepads] 更新） */
     val localPads = MutableStateFlow<List<LocalPad>>(emptyList())
@@ -231,8 +237,7 @@ class RemoteSession(
     private var sentAudio = false
     @Volatile private var audio: AudioPlayer? = null
     private var audioToken = 0L
-    // 只看画面的会话（电视）也发手柄：在电视上用手柄玩电脑上的游戏（别的输入在 [input] 里就不要了）
-    private val sender = InputSender { events -> command { Commands.input(it, events) } }
+    private val sender = InputSender { events -> if (!viewOnly) command { Commands.input(it, events) } }
 
     fun start() {
         // 等的被控端上线了 / 与服务器重新连上了：叫醒等待中的连接线程
@@ -280,7 +285,7 @@ class RemoteSession(
                 val withAudio = audioOn.value && !background
                 sentAudio = withAudio
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted)
+                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted, viewOnly = viewOnly)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -293,6 +298,7 @@ class RemoteSession(
                     onConnected(h, ok)
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
+                    extensionState.value = null
                     resetPrivacy()
                     resetGamepads()
                     decoder.resetStream()
@@ -547,6 +553,7 @@ class RemoteSession(
                 notices.value = m
             }
             "clipboard" -> {
+                if (viewOnly) return
                 val text = e.optString("text")
                 if (text.isNotEmpty()) {
                     scope.launch {
@@ -557,6 +564,7 @@ class RemoteSession(
             }
             // 对方复制了文件：换一个 key，放进手机的剪贴板（别的应用读的时候才取），通知里可以保存到下载
             "clipboardFiles" -> {
+                if (viewOnly) return
                 val h = handle
                 val s = sid
                 val items = e.optJSONArray("items") ?: return
@@ -568,7 +576,16 @@ class RemoteSession(
                 }
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
+            "extension" -> {
+                if (viewOnly) return
+                val state = ExtensionState.fromWire(e.optStringOrNull("state"))
+                // 重连后先等对方确认能用，再为新会话申请；不在设备偏好里永久保存
+                val resume = extensionState.value == null && extensionWanted && state == ExtensionState.OFF
+                extensionState.value = state
+                if (resume) setExtension(true) else extensionWanted = state.active
+            }
             "privacy" -> {
+                if (mode != Mode.CONTROL) return
                 val s = PrivacyState.fromWire(e.optStringOrNull("state"))
                 // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
                 privacyWanted = s.active
@@ -576,6 +593,7 @@ class RemoteSession(
                 privacyState.value = s
             }
             "gamepad" -> {
+                if (viewOnly) return
                 gamepadDetail.value = e.optStringOrNull("detail")
                 gamepadState.value = GamepadSupport.fromWire(e.optStringOrNull("state"))
             }
@@ -589,14 +607,14 @@ class RemoteSession(
         gamepadDetail.value = null
     }
 
-    /** 这里的手柄的输入（[Gamepads] 拼好的）：只看画面的会话也发；`now=false` 的和后面的合并 */
+    /** 这里的手柄的输入（[Gamepads] 拼好的）：电视也发；`now=false` 的和后面的合并 */
     fun gamepad(events: List<Any>, now: Boolean) {
         if (_phase.value == Phase.Live && gamepadEnabled.value) sender.send(events, now)
     }
 
     /** 把这里的手柄插到对方电脑上（开关）：关掉时对方拔掉它们 */
     fun setGamepadEnabled(on: Boolean) {
-        if (gamepadEnabled.value == on) return
+        if (viewOnly || gamepadEnabled.value == on) return
         if (!on && _phase.value == Phase.Live && gamepadState.value != null) {
             sender.send((0 until Gamepads.MAX_PADS).map { Input.gamepadRemoved(it) }, true)
         }
@@ -610,7 +628,7 @@ class RemoteSession(
     }
 
     /** 现在能不能把手机上的文件放进对方的剪贴板（连着） */
-    fun canOfferFiles() = handle != 0L && sid >= 0 && !closed && _phase.value == Phase.Live
+    fun canOfferFiles() = !viewOnly && handle != 0L && sid >= 0 && !closed && _phase.value == Phase.Live
 
     /**
      * 手机上分享给 Airhand 的文件（[ClipFiles.offer]）：放进对方的剪贴板。文件描述符不管成不成都归这里：
@@ -619,7 +637,7 @@ class RemoteSession(
     fun offerFiles(files: JSONArray): Boolean {
         val h = handle
         val s = sid
-        if (h == 0L || s < 0 || closed) {
+        if (viewOnly || h == 0L || s < 0 || closed) {
             ClipFiles.closeFds(files)
             return false
         }
@@ -684,7 +702,7 @@ class RemoteSession(
 
     /** 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并 */
     fun input(events: List<Any>, now: Boolean = true) {
-        if (viewOnly || _phase.value != Phase.Live) return
+        if (mode != Mode.CONTROL || _phase.value != Phase.Live) return
         sender.send(events, now)
         if (events.any { (it as? JSONObject)?.optString("type") == "releaseAll" }) onReleaseAll?.invoke()
     }
@@ -735,6 +753,13 @@ class RemoteSession(
         command { Commands.display(it, index) }
     }
 
+    fun setExtension(on: Boolean) {
+        if (mode != Mode.CONTROL || extensionState.value?.usable != true || handle == 0L || sid < 0 || closed) return
+        extensionWanted = on
+        if (on) extensionState.value = ExtensionState.STARTING
+        command { Commands.extend(it, on) }
+    }
+
     fun setAudio(on: Boolean) {
         audioOn.value = on
         if (on) startAudio() else stopAudio()
@@ -745,7 +770,7 @@ class RemoteSession(
      * 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
      */
     fun setPrivacy(on: Boolean) {
-        if (viewOnly) return
+        if (mode != Mode.CONTROL) return
         val s = privacyState.value
         if (s != null && !s.usable) return
         privacyWanted = on
@@ -804,7 +829,7 @@ class RemoteSession(
     }
 
     fun sendClipboard(text: String) {
-        if (text.isNotEmpty()) command { Commands.clipboard(it, text) }
+        if (!viewOnly && text.isNotEmpty()) command { Commands.clipboard(it, text) }
     }
 
     /** 以键盘输入的方式把文本打到对方当前的输入框里 */

@@ -27,6 +27,6 @@
 
 ## Fork 版本
 
-遵循仓库根目录 VERSIONING.md：整个项目使用 0.4.1-sun.N，同一修改的跨平台构建和验收沿用同一个 N。
+遵循仓库根目录 VERSIONING.md：整个项目使用 0.4.4-sun.N，同一修改的跨平台构建和验收沿用同一个 N。
 
 - 通过 SSH 静默覆盖更新 Windows 后，按登录用户和 Session ID 检查普通 AirHand 托盘进程，并与 --service 和 --agent 区分。如果升级前托盘在运行，升级后应在同一交互用户会话恢复。用 Windows 文件复制 → Mac 访达 ⌘V 和双端文件哈希验收剪贴板。

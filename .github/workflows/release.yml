@@ -1,5 +1,5 @@
-# 发布 fork 标签 v0.4.3-sun.N，各端使用同一产品版本。
-# Android versionCode = 40399 + N。
+# 发布 fork 标签 v0.4.4-sun.N，各端使用同一产品版本。
+# Android versionCode = 40499 + N。
 #
 # 自动更新：客户端从 AIRHAND_UPDATE_REPO 指定的仓库检查 Releases。正式版通道读取正式版本，预发布通道也读取 Pre-release。
 # 客户端按下面的文件名找本平台的安装包，用 GitHub 记下的 SHA-256（没有时用 SHA256SUMS.txt）校验，
@@ -27,7 +27,7 @@ name: Client builds and releases
 on:
   push:
     tags:
-      - "v0.4.3-sun.*"
+      - "v0.4.4-sun.*"
   release:
     types: [published, released]
 
@@ -54,7 +54,7 @@ defaults:
 
 jobs:
   prepare:
-    if: github.event_name == 'push' || startsWith(github.event.release.tag_name, 'v0.4.3-sun.')
+    if: github.event_name == 'push' || startsWith(github.event.release.tag_name, 'v0.4.4-sun.')
     name: Prepare
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -68,8 +68,8 @@ jobs:
           AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
         run: |
           tag="$TAG"
-          if [[ ! "$tag" =~ ^v0\.4\.3-sun\.[1-9][0-9]*$ ]]; then
-            echo "::error::Expected v0.4.3-sun.N"
+          if [[ ! "$tag" =~ ^v0\.4\.4-sun\.[1-9][0-9]*$ ]]; then
+            echo "::error::Expected v0.4.4-sun.N"
             exit 1
           fi
 

@@ -139,7 +139,7 @@ mod platform {
     use super::{HashSet, RefCell};
     use crate::host::{
         INJECTED,
-        keymap::{Key, dom_code},
+        keymap::{WinKey, dom_code},
     };
     use std::{
         sync::{
@@ -370,10 +370,10 @@ mod platform {
             return None;
         }
         let key = match k.vkCode {
-            0x13 => Key::Vk(0x13),          // Pause shares a scan code with NumLock.
-            0xa1 => Key::Scan(0x36, false), // Right Shift with an IME.
-            0x90 => Key::Scan(0x45, true),
-            _ => Key::Scan(k.scanCode as u16, k.flags.contains(LLKHF_EXTENDED)),
+            0x13 => WinKey::Vk(0x13),          // Pause shares a scan code with NumLock.
+            0xa1 => WinKey::Scan(0x36, false), // Right Shift with an IME.
+            0x90 => WinKey::Scan(0x45, true),
+            _ => WinKey::Scan(k.scanCode as u16, k.flags.contains(LLKHF_EXTENDED)),
         };
         dom_code(key)
     }
