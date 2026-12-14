@@ -25,6 +25,7 @@
 name: Client builds and releases
 
 on:
+  workflow_dispatch: {} # 仅验证签名，不发布
   push:
     tags:
       - "v0.4.4-sun.*"
@@ -155,7 +156,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  macos:
+  build-macos:
     name: macOS arm64 and x64
     needs: prepare
     if: needs.prepare.outputs.complete != 'true'
@@ -208,8 +209,52 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: macos
+          name: unsigned-macos
+          retention-days: 1
           path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: Sign and verify macOS DMGs
+    needs: [prepare, build-macos]
+    if: >-
+      always() && !cancelled() &&
+      (needs.build-macos.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    environment: macos-signing
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.prepare.outputs.version || '0.4.4-sun.19' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          name: unsigned-macos
+          path: input
+      - name: Fetch known release for manual signing test
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v$VERSION" -p '*.dmg' -D input
+          cd input
+          shasum -a 256 -c <<'SUMS'
+          62e84d98baaf24451b24f4a11562ab94bfefee669b66d78e30d6084c313bbf99  Airhand_0.4.4-sun.19_macos-arm64.dmg
+          e47d2c24fc393e622bf6305517b2c9c9c1d99cc7f4b835935cc61ebc97dc92fc  Airhand_0.4.4-sun.19_macos-x64.dmg
+          SUMS
+      - name: Sign with the fixed local identity and verify packaged apps
+        env:
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+        run: bash .github/scripts/sign-macos.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/*.dmg
           if-no-files-found: error
 
   # ───────────── 手机 ─────────────
@@ -309,6 +354,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
+          pattern: '{windows-x64,macos,android}'
           path: dist
           merge-multiple: true
 
@@ -338,7 +384,7 @@ jobs:
           | macOS 13+ (Intel) | $(link "Airhand_${v}_macos-x64.dmg") |
           | Android 7+ (phones, tablets, Android TV / Google TV) | $(link "Airhand_${v}_android.apk") |
 
-          - **macOS**: ad-hoc signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
+          - **macOS**: self-signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
           - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
           - Checksums: $(link SHA256SUMS.txt)
 
