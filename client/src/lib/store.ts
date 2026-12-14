@@ -1,8 +1,9 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
-// "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
+// "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import type { AppInfo, Codec, HostState, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
+import type { AppInfo, Codec, ExtensionResolution, HostState, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
+import type { ResolutionDraft } from "./connection-form";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { MULTI_DISPLAY_LAYOUTS, type MultiDisplayLayout } from "./screens";
@@ -10,6 +11,7 @@ import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { DesktopMode, RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
+import { TOOLBAR_EDGES, type ToolbarEdge } from "./toolbar";
 
 /** 一个标签里的连接：桌面（画面）或者终端（见 terminal.ts） */
 export type Session = RemoteSession | TerminalSession;
@@ -31,6 +33,8 @@ export interface Draft {
   pairing: string;
   /** 当前选择的连接方式。 */
   mode: DesktopMode | "terminal";
+  resolution: ResolutionDraft;
+  resolutionError: boolean;
   busy: boolean;
   /** 保存类型而不是文字：切换语言后错误提示也跟着变 */
   error: Problem | null;
@@ -42,6 +46,7 @@ export interface Recent {
   name: string;
   settings: QualitySettings | null;
   mode: Draft["mode"];
+  extension?: ExtensionResolution;
 }
 
 const sessionMode = (s: Session): Draft["mode"] =>
@@ -92,6 +97,7 @@ interface State {
   update: UpdateStatus | null;
   decoders: Codec[];
   immersive: boolean;
+  toolbarEdge: ToolbarEdge;
   /** 画面增强（所有会话通用，见 enhance.ts） */
   enhance: EnhanceLevel;
   /**
@@ -113,6 +119,17 @@ const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const MULTI_DISPLAY_LAYOUT_KEY = "airhand.multiDisplayLayout";
+const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
+
+/** 没设置过或无法读取时，仍然从顶部唤出。 */
+function loadToolbarEdge(): ToolbarEdge {
+  try {
+    const v = globalThis.localStorage?.getItem(TOOLBAR_EDGE_KEY);
+    return TOOLBAR_EDGES.find((edge) => edge === v) ?? "top";
+  } catch {
+    return "top";
+  }
+}
 
 /** 上次选的画面增强（读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
@@ -167,6 +184,8 @@ export const emptyDraft = (): Draft => ({
   preset: DEFAULT_PRESET,
   pairing: "",
   mode: "desktop",
+  resolution: { local: true, width: "1920", height: "1080" },
+  resolutionError: false,
   busy: false,
   error: null,
 });
@@ -190,6 +209,7 @@ let state: State = {
   update: null,
   decoders: ["h264"],
   immersive: false,
+  toolbarEdge: loadToolbarEdge(),
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
@@ -284,6 +304,11 @@ export const store = {
     set({ view: isSession || view === "grid" ? view : "home", immersive: isSession ? state.immersive : false });
   },
   setImmersive: (immersive: boolean) => set({ immersive }),
+  setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
+    if (toolbarEdge === state.toolbarEdge) return;
+    saveLocal(TOOLBAR_EDGE_KEY, toolbarEdge);
+    set({ toolbarEdge });
+  },
   /** 画面增强：记下来，所有会话马上按它重画 */
   setEnhance: (enhance: EnhanceLevel) => {
     if (enhance === state.enhance) return;
@@ -345,7 +370,8 @@ export const store = {
     set({
       sessions: [...state.sessions, s],
       view: s.id,
-      draft: { ...emptyDraft(), preset: state.draft.preset, mode: isDesktop(s) && s.viewOnly ? "viewOnly" : "desktop" },
+      draft: { ...emptyDraft(), preset: state.draft.preset, resolution: state.draft.resolution,
+        mode: isDesktop(s) && (s.viewOnly || s.extension) ? s.mode : "desktop" },
       recent: state.recent.filter((r) => r.code !== s.code || r.mode !== sessionMode(s)),
     }),
   /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
@@ -358,7 +384,7 @@ export const store = {
     const settings = isDesktop(s) ? s.settings : null;
     const mode = sessionMode(s);
     const recent = [
-      { code: s.code, name: s.hostName, settings, mode },
+      { code: s.code, name: s.hostName, settings, mode, extension: isDesktop(s) ? s.extension : undefined },
       ...state.recent.filter((r) => r.code !== s.code || r.mode !== mode),
     ].slice(0, MAX_RECENT);
     let { view } = state;

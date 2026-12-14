@@ -27,6 +27,9 @@ cargo test --lib
 cargo test --lib ltr_probe -- --ignored --nocapture
 # 声音环回采集（需要声音输出设备，会以 -60 dBFS 播放 1.5 秒测试音，几乎听不见）
 cargo test --lib loopback_captures_tone -- --ignored --nocapture
+# 被控端静音（临时静音默认输出，单独运行）：多会话释放后恢复；Windows 11 / Linux 下静音期间仍能采集测试音
+cargo test --lib mute_until_last_session_leaves -- --ignored
+cargo test --lib muted_output_still_captures_tone -- --ignored --nocapture
 # Windows：两个会话经 usbip-win2 共用一套 USB 键鼠，最后一个会话结束后拔掉（不发送按键或移动）
 cargo test --lib plugs_one_keyboard_and_mouse -- --ignored --nocapture
 # Windows：控制端的麦克风写进经 airhand-dock 插上的 USB 麦克风（要装好 usbip-win2），从它的录音设备录回 1 kHz 的声音；
@@ -38,6 +41,8 @@ cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture
 cargo test --lib native_mic_cleanup -- --ignored --nocapture
 # Windows：列出现在的显示器、哪些是虚拟显示器、本机主显示器的分辨率（只读，不改显示设置）
 cargo test --lib list_displays -- --ignored --nocapture
+# Windows 10 2004+ 已解锁桌面：仅遮盖测试窗口，检查黑底和图片在本机可见、DXGI 和鼠标命中仍是下层窗口，不拦截键鼠
+cargo test --lib privacy_screen_is_not_captured -- --ignored --nocapture
 # macOS 防窥：主显示器调黑 1 秒，读回来是黑的、恢复之后不是；调黑时采集到的画面不变（需要屏幕录制权限）。本机屏幕会黑一下
 cargo test --lib blanks_and_restores -- --ignored --nocapture
 cargo test --lib gamma_is_not_captured -- --ignored --nocapture

@@ -138,6 +138,10 @@ fn commands() -> Vec<(Value, Command)> {
             },
         ),
         (
+            json!({ "cmd": "hostMute", "sid": 3, "on": true }),
+            Command::HostMute { sid: 3, on: true },
+        ),
+        (
             json!({ "cmd": "mic", "sid": 3, "enabled": true }),
             Command::Mic {
                 sid: 3,
@@ -254,6 +258,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             terminal: false,
             application: false,
             view_only: false,
+            extension: None,
         },
     )
 }
@@ -468,6 +473,13 @@ fn json_shapes_roundtrip() {
             .unwrap()
             .view_only
     );
+    let ext = serde_json::from_value::<ConnectOptions>(
+        json!({"extension": {"width": 1080, "height": 2400}}),
+    )
+    .unwrap();
+    let size = ext.extension.unwrap();
+    assert_eq!((size.width, size.height), (1080, 2400));
+    assert!(!ext.view_only && !ext.terminal && !ext.application);
     // 都可以不带（第一次连、默认画质、不要声音）
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json!({})).unwrap(),

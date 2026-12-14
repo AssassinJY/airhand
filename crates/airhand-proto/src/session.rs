@@ -154,14 +154,15 @@
 //!
 //! # 无线扩展屏
 //!
-//! 支持的被控端在 Hello 后用 [`HostMsg::Extension`] 报告本会话的状态。控制端用 [`ControllerMsg::Extend`]
+//! 独立扩展屏会话在握手里指定分辨率，确认后再建屏，只有独立屏就绪才采集。支持的被控端在 Hello 后用
+//! [`HostMsg::Extension`] 报告本会话的状态。旧控制端在普通桌面会话里用 [`ControllerMsg::Extend`]
 //! 申请一块独立的桌面，开好后被控端自动切过去（照常发 [`HostMsg::Displays`]），把本机鼠标画进画面。
 //! 关闭时回到原来的视图，最后一个使用它的会话关闭或离开就撤屏。防窥优先，不能用扩展屏解除防窥。
 //!
 //! # 防窥模式
 //!
-//! 控制端可以让被控端的本机屏幕看不到画面、本机的键盘鼠标不起作用，只有控制端能看、能操作
-//! （装了虚拟显示器驱动的 Windows 被控端、允许了"辅助功能"的 macOS 被控端支持）：
+//! 控制端可以让被控端隐藏本机桌面，默认同时阻止本机键盘鼠标操作。具体方式由被控端选择
+//! （Windows 物理屏幕隔离或隐私屏保、允许了"辅助功能"的 macOS 被控端）：
 //!
 //! * 被控端在 [`HostMsg::Hello`] 之后发 [`HostMsg::Privacy`]，说明现在能不能开、开着没有（[`PrivacyState`]），
 //!   之后有变化再发。不支持的被控端不发，控制端也就不显示这个开关；
@@ -310,6 +311,27 @@ pub enum HostMsg {
         #[n(0)]
         direct: bool,
     },
+    /// 设备操作会话的唯一回复，不发 Hello 或媒体。
+    #[n(21)]
+    DeviceAction(#[n(0)] DeviceActionStatus),
+    /// 支持本机输出静音的被控端先发一次（两个值都是 false）。`on` 是本会话的请求，
+    /// `failed` 表示请求还在，但没能静音，正在重试。多个会话都请求时，最后一个释放才恢复。
+    #[n(22)]
+    HostMute {
+        #[n(0)]
+        on: bool,
+        #[n(1)]
+        failed: bool,
+    },
+}
+
+open_enum! {
+    pub enum DeviceActionStatus {
+        /// 被控端已提交请求，不保证系统最终完成关机等操作。
+        Accepted = 0 => "accepted",
+        Unavailable = 1 => "unavailable",
+        Failed = 2 => "failed",
+    }
 }
 
 /// id 仅限本次会话和本次列举，不是系统窗口句柄。
@@ -393,19 +415,21 @@ pub mod gamepad_buttons {
 open_enum! {
     /// 被控端的防窥模式（见模块说明的"防窥模式"）。不认识的值（对方版本新增的）控制端当作不支持
     pub enum PrivacyState {
-        /// 这台被控端还不能开：Windows 没有装虚拟显示器驱动，或者 Airhand 不是为所有用户安装的；
+        /// 这台被控端还不能开：Windows 所选方式需要的驱动、系统版本或权限不满足；
         /// macOS 没有允许 Airhand 使用"辅助功能"（挡住本机的键盘鼠标要用到）
         Unavailable = 0 => "unavailable",
         /// 被控端的设置不允许
         NotAllowed = 1 => "notAllowed",
         /// 能开，现在关着
         Off = 2 => "off",
-        /// 正在打开（Windows 换成虚拟显示器要几秒钟）
+        /// 正在打开或等待恢复（Windows 隐私屏保无法覆盖安全桌面）
         Starting = 3 => "starting",
-        /// 开着：本机的显示器不显示画面，本机的键盘鼠标不起作用
+        /// 开着：本机桌面已隔离或遮盖，本机的键盘鼠标不起作用
         On = 4 => "on",
         /// 刚才没能打开（已经恢复原样），detail 给出原因
         Failed = 5 => "failed",
+        /// 桌面已遮盖，但本机键鼠也能操作（Windows 隐私屏保优先使用 USB HID）。
+        ScreenOnly = 6 => "screenOnly",
     }
 }
 
@@ -465,6 +489,7 @@ impl HostMsg {
             HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
             HostMsg::Hello(_)
+            | HostMsg::DeviceAction(_)
             | HostMsg::Applications { .. }
             | HostMsg::Displays { .. }
             | HostMsg::Notice(_)
@@ -475,6 +500,7 @@ impl HostMsg {
             | HostMsg::MediaPath { .. }
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
+            | HostMsg::HostMute { .. }
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
@@ -823,7 +849,7 @@ pub enum ControllerMsg {
         #[n(0)]
         text: String,
     },
-    /// 开启/关闭被控端声音（开始时开不开在握手里，见 [`crate::handshake::ControllerIntro`]）
+    /// 开启/关闭声音传输（开始时开不开在握手里，见 [`crate::handshake::ControllerIntro`]）
     #[n(8)]
     Audio {
         #[n(0)]
@@ -869,6 +895,12 @@ pub enum ControllerMsg {
         #[n(0)]
         id: Option<u32>,
     },
+    /// 仅静音被控端的默认输出，不改变声音传输。只在收到 [`HostMsg::HostMute`] 后发送，断开时自动释放。
+    #[n(17)]
+    HostMute {
+        #[n(0)]
+        on: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -884,6 +916,7 @@ impl ControllerMsg {
             | Self::View { .. }
             | Self::Application { .. }
             | Self::Audio { .. }
+            | Self::HostMute { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }
@@ -1631,8 +1664,13 @@ mod tests {
             json!(["noDevice", "ready"])
         );
         assert_eq!(
-            serde_json::to_value([PrivacyState::NotAllowed, PrivacyState::On]).unwrap(),
-            json!(["notAllowed", "on"])
+            serde_json::to_value([
+                PrivacyState::NotAllowed,
+                PrivacyState::On,
+                PrivacyState::ScreenOnly
+            ])
+            .unwrap(),
+            json!(["notAllowed", "on", "screenOnly"])
         );
         assert_eq!(
             serde_json::to_value(StreamView {

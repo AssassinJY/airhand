@@ -60,6 +60,7 @@ struct SessionMenu: View {
     private var statsLine: String {
         var parts: [String] = []
         if session.viewOnly { parts.append(L.t("view_only")) }
+        if session.extensionSize != nil { parts.append(L.t("extension_mode")) }
         if let e = session.encoder { parts.append(e.codec.short) }
         if let s = session.stats {
             parts.append("\(Int(s.fps.rounded())) fps")
@@ -143,11 +144,22 @@ struct SessionMenu: View {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { ClipboardPage(app: app, session: session) } label: { row("doc.on.clipboard", L.t("menu_clipboard")) }
             }
-            if session.displays.count > 1 || session.extensionState != nil {
+            if session.displays.count > 1 && session.extensionSize == nil {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { DisplaysPage(session: session) } label: {
-                    row("display.2", L.t("menu_displays"), value: session.extensionState?.active == true ? L.t("extension_toggle") : nil)
+                    row("display.2", L.t("menu_displays"))
                 }
+            }
+            if session.hostMute != nil, !session.viewOnly {
+                Divider().overlay(Theme.stroke).padding(.leading, 50)
+                Toggle(isOn: Binding(get: { session.hostMute == true }, set: { session.setHostMute($0) })) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L.t("host_mute")).foregroundStyle(Theme.text)
+                        Text(L.t(session.hostMuteFailed ? "host_mute_failed" : "host_mute_desc"))
+                            .font(.footnote).foregroundStyle(Theme.sub)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
             }
             // 防窥模式：对方（Windows、Mac）说了它的状态才有；点开是开关和说明（开不了时写着为什么）
             if let p = session.privacyState, !session.viewOnly {
@@ -384,16 +396,6 @@ struct DisplaysPage: View {
 
     var body: some View {
         List {
-            if let s = session.extensionState, !session.viewOnly {
-                Section {
-                    Toggle(L.t("extension_toggle"), isOn: Binding(
-                        get: { session.extensionState?.active ?? false }, set: { session.setExtension($0) }
-                    ))
-                    .disabled(!s.usable)
-                } footer: {
-                    Text(hint(s)).foregroundStyle(s == .failed ? Theme.bad : Theme.sub)
-                }
-            }
             ForEach(session.displays) { d in
                 Button { session.selectDisplay(d.index) } label: {
                     HStack {
@@ -406,7 +408,6 @@ struct DisplaysPage: View {
                         if d.index == session.currentDisplay { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
                     }
                 }
-                .disabled(session.extensionState?.active == true)
             }
         }
         .scrollContentBackground(.hidden)
@@ -416,21 +417,11 @@ struct DisplaysPage: View {
         .toolbar(.visible, for: .navigationBar)
     }
 
-    private func hint(_ s: ExtensionState) -> String {
-        switch s {
-        case .unavailable: return L.t(session.os == .mac ? "extension_unavailable_mac" : "privacy_unavailable")
-        case .off: return L.t("extension_off")
-        case .starting: return L.t("extension_starting")
-        case .on: return L.t("extension_on")
-        case .privacy: return L.t("extension_privacy")
-        case .failed: return L.t("extension_failed")
-        }
-    }
 }
 
 // ───────────────────────────── 防窥模式 ─────────────────────────────
 
-/// 防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了（和桌面版工具栏的盾牌菜单一样）。
+/// 防窥模式：显示对方实际的屏幕和键鼠保护状态（和桌面版工具栏的盾牌菜单一样）。
 /// 开关下面写着现在怎么样：正在打开、开着、没能打开的原因、开不了的原因
 struct PrivacyPage: View {
     let session: RemoteSession
@@ -468,6 +459,7 @@ struct PrivacyPage: View {
         case .notAllowed: return L.t("privacy_not_allowed")
         case .starting: return L.t(mac ? "privacy_starting_mac" : "privacy_starting")
         case .on: return L.t("privacy_on")
+        case .screenOnly: return L.t("privacy_screen_only")
         case .failed: return L.t("privacy_failed", session.privacyDetail ?? "—")
         case .off: return L.t(mac ? "privacy_off_mac" : "privacy_off")
         }

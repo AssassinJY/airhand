@@ -307,6 +307,8 @@ pub enum SessionEvent {
         state: PrivacyState,
         detail: Option<String>,
     },
+    /// 本会话请求静音被控端的状态；不支持时不发
+    HostMute { on: bool, failed: bool },
     /// 被控端是否支持无线扩展屏、本会话是否正在使用它
     Extension { state: ExtensionState },
     Applications {
@@ -843,6 +845,8 @@ pub(super) async fn run(
                 }
                 // 对方版本新增的文件消息：跳过
                 HostMsg::Files(None) => {}
+                // 只有独立的设备操作会话才接收结果，普通会话不处理。
+                HostMsg::DeviceAction(_) => {}
                 HostMsg::Bye(reason) => {
                     if let ByeReason::Unknown(n) = reason {
                         info!(
@@ -891,6 +895,9 @@ pub(super) async fn run(
                         MicState::Unsupported
                     };
                     let _ = out.event(SessionEvent::Mic { state, detail });
+                }
+                HostMsg::HostMute { on, failed } => {
+                    let _ = out.event(SessionEvent::HostMute { on, failed });
                 }
                 HostMsg::Privacy { state, detail } => {
                     // 对方版本新增的状态：不知道是什么意思，当作开不了（界面显示开关，但不能打开）
@@ -1415,6 +1422,14 @@ mod tests {
             })
             .unwrap(),
             json!({"type": "extension", "state": "starting"})
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::HostMute {
+                on: true,
+                failed: false
+            })
+            .unwrap(),
+            json!({"type": "hostMute", "on": true, "failed": false})
         );
         let c = SessionEvent::Clipboard { text: "hi".into() };
         assert_eq!(
