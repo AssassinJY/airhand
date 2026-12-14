@@ -35,7 +35,7 @@ for arch in arm64 x64; do
   hdiutil detach "$mount"
   ln -s /Applications "$dir/Applications"
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
-  lipo -verify_arch "${arch/x64/x86_64}" "$app/Contents/MacOS/airhand"
+  lipo "$app/Contents/MacOS/airhand" -verify_arch "${arch/x64/x86_64}"
   codesign -d --entitlements - "$app" > "$work/before"
   codesign --force --keychain "$keychain" --sign "$identity" --timestamp=none \
     --options runtime --preserve-metadata=entitlements "$app"
