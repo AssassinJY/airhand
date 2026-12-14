@@ -6,6 +6,17 @@
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
 
+## What’s different in this fork?
+
+This fork builds on [sqlpxc/airhand v0.4.5](https://github.com/sqlpxc/airhand/tree/v0.4.5) and focuses on controlling Windows from a Mac and vice versa.
+
+- **Keyboard and mouse** — Remap modifier keys in either direction. System shortcuts follow the pointer and session focus, so moving the pointer out of the remote display returns shortcuts to your computer. Adjust wheel speed, reverse scrolling or enable smooth scrolling.
+- **Multiple displays** — Alongside the original tiled layout, **Stage Manager** lets you drag windows onto sidebar thumbnails to move them between displays. **Focus Expand** enlarges a display when you hover over its thumbnail.
+- **File clipboard** — Copy files on Windows and paste them in Finder with ⌘V, even when copying the same path again. Successful transfers finish silently on the Mac.
+- **Privacy and stability** — The desktop client remembers the privacy setting for each remote device. Windows hosts activate hardware encoders one at a time to reduce the risk of Intel driver conflicts.
+
+Desktop builds check [this fork’s releases](https://github.com/AssassinJY/airhand/releases) by default. See [VERSIONING.md](VERSIONING.md) for the `0.4.5-sun.N` change history (in Chinese).
+
 ---
 
 Airhand is a **high-performance, low-latency** remote desktop: the screen is encoded on the GPU (AV1 / HEVC / H.264) at up to 120 fps and sent over QUIC; when the network slows down it skips to the latest frame instead of letting lag pile up; and the mouse pointer is drawn locally, so it moves without delay.
