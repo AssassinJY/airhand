@@ -13,7 +13,7 @@ use airhand_link::host::{
     Acks, Admitted, Encoded, Outbox, Platform, Request, SendError, Senders, Start, serve,
 };
 use airhand_proto::SessionLane;
-use airhand_proto::handshake::DeviceAction;
+use airhand_proto::handshake::{DeviceAction, SessionMode};
 use airhand_proto::session::{
     ByeReason, DeviceActionStatus, HostHello, HostMsg, InputEvent, Notice, SystemAction,
 };
@@ -59,7 +59,11 @@ fn device_action(shared: &Shared, action: DeviceAction) -> DeviceActionStatus {
         DeviceAction::Restart | DeviceAction::Shutdown => return DeviceActionStatus::Unavailable,
     };
     let info = shared.info.lock().unwrap();
-    if info.platform != Platform::Android || !info.input || !info.actions.contains(&action) {
+    if *shared.view_only.borrow()
+        || info.platform != Platform::Android
+        || !info.input
+        || !info.actions.contains(&action)
+    {
         return DeviceActionStatus::Unavailable;
     }
     drop(info);
@@ -186,12 +190,9 @@ impl Platform for Phone {
                 current_display: 0,
                 codecs: info.codecs.clone(),
                 platform: info.platform,
-                touch: !self.view_only && info.touch,
-                actions: if self.view_only {
-                    vec![]
-                } else {
-                    info.actions.clone()
-                },
+                // 设备能力不随观看模式变化；实际权限由 ViewOnly 消息控制。
+                touch: info.touch,
+                actions: info.actions.clone(),
                 // 只有一块屏幕：一路画面
                 shown: vec![0],
                 streams: 1,
@@ -216,8 +217,7 @@ impl Platform for Phone {
                 })))?;
             }
         }
-        sh.video
-            .subscribe(self.id, self.video.clone(), start.settings);
+        sh.video.set_settings(self.id, &self.video, start.settings);
         if start.audio {
             sh.audio
                 .subscribe(self.id, self.audio.clone(), self.out.clone());
@@ -228,13 +228,46 @@ impl Platform for Phone {
     async fn request(&mut self, req: Request) -> Result<()> {
         let sh = &self.shared;
         match req {
+            Request::ViewOnly(on) => {
+                self.view_only = on;
+                if let Some((_, a)) = &mut self.publish {
+                    a.mode = if on {
+                        SessionMode::ViewOnly
+                    } else {
+                        SessionMode::Desktop
+                    };
+                } else {
+                    if let Some(c) = sh
+                        .controllers
+                        .lock()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|c| c.id == self.id)
+                    {
+                        c.view_only = on;
+                    }
+                    sh.report_controllers();
+                }
+                if on {
+                    sh.event(json!({ "type": "input", "events": [InputEvent::ReleaseAll] }));
+                } else if !sh.info.lock().unwrap().input {
+                    self.out
+                        .send(&HostMsg::Notice(Some(Notice::MissingPermissions {
+                            screen: false,
+                            input: true,
+                        })))?;
+                }
+            }
             // 晚到太久的输入已经换成了"释放所有按键"
             Request::Input(events) => sh.event(json!({ "type": "input", "events": events })),
-            Request::Settings(s) => sh.video.set_settings(self.id, s),
+            Request::Settings(s) => sh.video.set_settings(self.id, &self.video, s),
             Request::Keyframe(Some((0, after))) => sh.video.request_keyframe(self.id, Some(after)),
             Request::Keyframe(None) => sh.video.request_keyframe(self.id, None),
             // 手机只有一块屏幕、一路画面
-            Request::Keyframe(Some(_)) | Request::View(_) | Request::Application(_) => {}
+            Request::Keyframe(Some(_))
+            | Request::View(_)
+            | Request::Application(_)
+            | Request::ResizeApplication { .. } => {}
             Request::Clipboard(text) => sh.event(json!({ "type": "clipboard", "text": text })),
             // 控制端复制了文件：交给 Kotlin 放进手机的剪贴板（content URI，别的应用读的时候才取，见 crate::files）
             Request::ClipboardFiles(offer) => {
@@ -247,9 +280,15 @@ impl Platform for Phone {
             }
             Request::Audio(false) => sh.audio.unsubscribe(self.id),
             // 手机不接控制端的麦克风：没有 Platform::mic，也不发 HostMsg::Mic，控制端不会显示麦克风
-            Request::Mic(_) => {}
+            Request::Mic(_) | Request::Camera(_) | Request::CameraFrame { .. } => {}
             // 手机被控端没有防窥模式和扩展屏：不发状态，控制端不会显示开关
-            Request::Privacy(_) | Request::Extend(_) | Request::HostMute(_) => {}
+            Request::Privacy(_)
+            | Request::Extend(_)
+            | Request::OrientExtension(_)
+            | Request::PositionExtension(_)
+            | Request::VirtualDisplay(_)
+            | Request::HostMute(_)
+            | Request::Annotate { .. } => {}
             // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
             Request::Terminal(_) => {}
         }
@@ -318,6 +357,12 @@ mod tests {
             DeviceActionStatus::Unavailable
         );
         sh.info.lock().unwrap().input = true;
+        host.call(r#"{"op":"viewOnly","on":true}"#).unwrap();
+        assert_eq!(
+            device_action(sh, DeviceAction::LockScreen),
+            DeviceActionStatus::Unavailable
+        );
+        host.call(r#"{"op":"viewOnly","on":false}"#).unwrap();
         for action in [
             DeviceAction::Restart,
             DeviceAction::Shutdown,
@@ -451,6 +496,7 @@ mod tests {
                 view: Vec::new(),
                 privacy: false,
                 mode: airhand_proto::handshake::SessionMode::ViewOnly,
+                extension_position: None,
             },
         ));
         let lists = |host: &Host| -> Vec<serde_json::Value> {
@@ -476,6 +522,10 @@ mod tests {
             .await
             .unwrap();
         assert!(bulk.try_recv().is_none());
+        phone.request(Request::ViewOnly(false)).await.unwrap();
+        assert_eq!(lists(&host)[0]["list"][0]["viewOnly"], false);
+        phone.request(Request::ViewOnly(true)).await.unwrap();
+        assert_eq!(lists(&host)[0]["list"][0]["viewOnly"], true);
         drop(phone);
         while let Some(event) = host.poll_event(Duration::ZERO) {
             let v: serde_json::Value = serde_json::from_str(&event).unwrap();

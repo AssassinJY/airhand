@@ -8,14 +8,14 @@
 
 ## 这个 fork 和原版有什么区别？
 
-本分支基于 [sqlpxc/airhand v0.4.5](https://github.com/sqlpxc/airhand/tree/v0.4.5)，主要改进了 Mac 和 Windows 互相远程控制时的操作体验。
+本分支基于 [sqlpxc/airhand v0.5.4](https://github.com/sqlpxc/airhand/tree/v0.5.4)，主要改进了 Mac 和 Windows 互相远程控制时的操作体验。
 
 - **键盘和鼠标** — 两个方向都可以自定义修饰键映射。系统快捷键随指针位置和会话焦点切换，指针移出远程画面后，快捷键交回本机。滚轮支持调速、反向和平滑滚动。
 - **多显示器** — 在原有平铺布局之外，新增「幕前调度」和「焦点放大」。前者可以把窗口拖到侧栏缩略图上移到另一块屏幕，后者将鼠标悬停的缩略图放大为主画面。
 - **文件剪贴板** — 修复了在 Windows 复制文件后无法在 Mac 访达用 ⌘V 粘贴的问题，重复复制同一路径也能粘贴。Mac 接收成功后不再弹出提示。
 - **防窥和稳定性** — 桌面端按远端设备记住防窥开关。Windows 被控端逐个激活硬件编码器，降低并发访问 Intel 显卡驱动时发生冲突的风险。
 
-桌面端默认从 [本仓库的发布页](https://github.com/AssassinJY/airhand/releases) 检查更新。各个 `0.4.5-sun.N` 版本的改动见 [版本记录](VERSIONING.md)。
+桌面端默认从 [本仓库的发布页](https://github.com/AssassinJY/airhand/releases) 检查更新。各个 `0.5.4-sun.N` 版本的改动见 [版本记录](VERSIONING.md)。
 
 ---
 
@@ -33,7 +33,7 @@ Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件
 - **硬件编解码**：被控端用 GPU 硬件编码（Windows Media Foundation NVENC / Quick Sync / AMF、macOS VideoToolbox、Linux GStreamer VA-API / NVENC、Android MediaCodec），低延迟模式、无 B 帧；控制端用 GPU 解码（WebCodecs / MediaCodec）。实测 4K 屏输出 1080p 时，硬件 AV1 编码每帧约 7 ms（RTX 显卡）
 - **最好的格式**：按 AV1 > HEVC > H.264 自动选用双方都支持的、压缩率最高的格式；缩放和颜色转换用 SIMD，缓冲区全部复用
 - **延迟不堆积**：被控端限制在途字节（≈ 码率 ×（RTT + 50 ms）），网络慢时跳到最新一帧；码率每次确认都按量到的排队时延和带宽调整，几百毫秒内降下来，恢复后逐步回升
-- **直连**：两端尝试打洞直连，自动为画面和声音选择低延迟的路径。直连断了马上回到中转，会话不断
+- **直连**：两端双向打洞，支持 IPv4 / IPv6 双栈映射。可选自动、优先直连或仅中转。点工具栏的直连 / 中转查看两路延迟和选路原因，直连中断时自动回退
 - **QUIC + BBR**：BBR 拥塞控制在 Wi-Fi、跨境等丢包网络上比 Cubic 更稳；控制消息、声音、画面分开排队，鼠标和 Ping 不会排在大帧后面；中转服务器只转发字节，不解析画面
 - **丢包不卡整条画面**：每帧一条 QUIC 流，一帧丢了包只卡它自己；一直等不到的帧整条放弃（不再重传过时的数据），编码器从控制端已经收到的长期参考帧接着编（参考帧失效），不用发大的关键帧（Windows 的 H.264、NVIDIA 的 AV1；别的编码器发关键帧）
 - **解码即显示**：解码器开启低延迟模式，解完立即画到 desynchronized Canvas，不排队等 vsync
@@ -52,17 +52,18 @@ Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件
 - **固定的控制码**：重启、升级，甚至服务器重启之后都不变，直到你主动更换
 - **一个窗口管两个方向**：主页把连接表单和本机控制码、配对码、当前控制设备放在一起；浅色 / 深色外观（也可以跟随系统）。浏览器式标签页，同时控制多台电脑，多屏总览同时看所有画面。连接过的设备自动保存，下次点一下就连；对方离线时，等它上线自动连上
 - **网页控制台**：控制端也能用 Docker 部署，浏览器打开就能用，操作的电脑上什么都不用装
-- **仅观看**：连接前选择，只看对方的画面、听声音，不发送操作，也不同步剪贴板。断线重连后仍然只能看。[使用说明](docs/usage.zh-CN.md#控制端)
+- **仅观看**：连接前可选，远程控制时也能随时切换。只看画面、听声音，不发送操作或同步剪贴板。被控端可设置为仅允许观看。[使用说明](docs/usage.zh-CN.md#控制端)
 - **远程应用**：从桌面版或网页选一个 Windows 上已打开的程序窗口，在本地独立窗口里操作，不传整个桌面。[详细说明](docs/usage.zh-CN.md#远程应用)
 - **远程终端**：只想在对方电脑上跑 `claude`、`codex`、`pi` 这类命令行程序时，不传画面、只开一个终端（Windows / macOS / Linux 被控端，以登录的用户的身份运行），电脑和手机（Android / iOS）上都能开：几乎不占带宽，断线重连后接回原来的终端，里面的程序一直在跑。[详细说明](docs/usage.zh-CN.md#远程终端)
 - **Android**：在手机上用触控板或触屏的方式控制电脑、手机，也能共享自己的屏幕让别人协助（对方第一次连接时要输入手机上显示的配对码，有设备连上来时会提醒你）；在电视上用遥控器看画面
 - **iPhone / iPad**：和 Android 一样控制电脑、手机（触控板 / 触屏手势、键盘、外接鼠标，iPad 上可以锁定指针、游戏按键），也能用系统的屏幕广播共享自己的屏幕（只能被看：iOS 不允许别的应用操作本机）
 - **声音**：被控端的系统声音同步到控制端（Opus + 自适应抖动缓冲），看视频时可以打开音画同步。反过来，控制端的麦克风可以转发给 Windows、macOS 14.2+ 和 Linux（PipeWire）被控端，在那里是录音设备 **Airhand Microphone**，供会议软件和语音输入使用：Windows 上是和手柄一样经 [airhand-dock](https://github.com/sqlpxc/airhand-dock) 和 usbip-win2 插上的虚拟 USB 麦克风。[详情](docs/usage.zh-CN.md#麦克风)
+- **USB 视频**：在本机 OBS 中选择 **Airhand Screen** 读取远程画面，或把本机摄像头转发成被控端的 **Airhand Camera**。两个方向独立开关，不需要 OBS 插件。[使用方法](docs/usage.zh-CN.md#usb-视频)
 - **USB 键鼠**（Windows）：被控端装了 usbip-win2 时，经 [airhand-dock](https://github.com/sqlpxc/airhand-dock) 接入虚拟 USB 键盘和鼠标。没装驱动也能照常控制。[详情](docs/usage.zh-CN.md#windows-安装版)
 - **手柄**：控制端接着的手柄（桌面和网页控制台、Android 手机和电视、iPhone / iPad）经 [airhand-dock](https://github.com/sqlpxc/airhand-dock) 作为有线 Xbox 360 手柄插到 Windows、Linux 被控端上，所有游戏看到的都是真手柄，游戏的震动也传回你的手柄。手机上的游戏按键也可以是屏幕上的手柄。Windows 被控端要用 [usbip-win2](https://github.com/vadimgrn/usbip-win2) 驱动，Airhand 的安装包里带着，安装时会问要不要装。[详情](docs/usage.zh-CN.md#手柄)
 - **实用工具**：剪贴板双向同步（文字、桌面端之间的图片，以及粘贴时才传的文件和文件夹）、以键盘输入方式发送剪贴板、系统快捷键（Win、Alt+Tab、Ctrl+Shift+Esc……）、多显示器（可以同时显示、同时操作对方的几个显示器，也可以每个显示器单独一个窗口，放到本机的各个显示器上全屏）、全屏时锁定键盘（Windows 桌面版也可在窗口中锁定）、画质预设
 - **默认安全**：会话端到端加密，中转服务器看不到画面和键盘输入；第一次连接要输入对方 Airhand 主页上的配对码（不经过服务器），之后认得出对方的身份；TLS 1.3 + 证书指纹固定，控制码防暴力猜测；被控端随时能看到谁连着，一键断开
-- **不留痕迹**：关掉窗口后被控端只有一个托盘图标，不留着 WebView；设置保存在 `config.toml` 里（可选的防窥图片另存），其余运行时文件退出时删除；[卸载](docs/usage.zh-CN.md#卸载)后什么都不剩（Windows 用卸载程序，虚拟显示器驱动删不删由你选；macOS 在设置 → 关于里选“卸载 Airhand…”，Linux 两条命令）
+- **不留痕迹**：关掉窗口后被控端只有一个托盘图标，不留着 WebView；设置保存在 `config.toml` 里（主窗口大小、主页背景和可选的防窥图片另存），其余运行时文件退出时删除；[卸载](docs/usage.zh-CN.md#卸载)后什么都不剩（Windows 用卸载程序，虚拟显示器驱动删不删由你选；macOS 在设置 → 关于里选“卸载 Airhand…”，Linux 两条命令）
 - **自动更新**：发布的版本从 GitHub Releases 检查新版本，可以选正式版（默认）或预发布版；电脑上点一下就下载、校验、安装（Windows、macOS、Linux），Android 交给系统安装，iOS 打开下载页面。[详情](docs/usage.zh-CN.md#自动更新)
 - **中英双语**：跟随系统语言；对方电脑和服务器发来的提示也按**你**的语言显示
 
@@ -72,7 +73,7 @@ Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件
 |---|:-:|:-:|---|
 | Windows 10 / 11 | ✅ | ✅ | 需要安装，为所有用户安装时被控端作为系统服务运行 |
 | macOS 13+ | ✅ | ✅ | 被控端需要“屏幕与系统录音”和“辅助功能”权限 |
-| Linux | ✅ | ✅ | X11 和 [Wayland](docs/usage.zh-CN.md#被控端默认)（每次连接需本机授权，键鼠控制需 RemoteDesktop 门户）；GStreamer VA-API / NVENC 硬件编码，自动回退 OpenH264 |
+| Linux | ✅ | ✅ | X11 和 [Wayland](docs/usage.zh-CN.md#被控端默认)（默认每次询问，可选记住门户授权或原生 wlr）；GStreamer VA-API / NVENC 硬件编码，自动回退 OpenH264 |
 | Android 7+ 手机 / 平板 | ✅ | ✅ | 开启无障碍服务后才能被操作，否则只能被看；控制端同一时间连一台 |
 | Android TV / Google TV | — | 只看画面 | 全部用遥控器操作 |
 | iOS / iPadOS 17+ | 只能被看 | ✅ | 共享本机用系统的屏幕广播；iOS 不允许别的应用操作本机 |

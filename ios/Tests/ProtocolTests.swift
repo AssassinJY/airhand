@@ -98,10 +98,15 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.display(3, 1), find("display")))
         XCTAssertTrue(same(Commands.audio(3, true), find("audio")))
         XCTAssertTrue(same(Commands.hostMute(3, true), find("hostMute")))
+        XCTAssertTrue(same(Commands.viewOnly(3, true), find("viewOnly")))
         XCTAssertTrue(same(Commands.mic(3, true), find("mic")))
         XCTAssertTrue(same(Commands.clipboard(3, "hi"), find("clipboard")))
         XCTAssertTrue(same(Commands.privacy(3, true), find("privacy")))
         XCTAssertTrue(same(Commands.extend(3, true), find("extend")))
+        XCTAssertTrue(same(Commands.orientExtension(3, false), find("orientExtension")))
+        XCTAssertTrue(same(Commands.positionExtension(3, .above), find("positionExtension")))
+        XCTAssertTrue(same(Commands.virtualDisplay(3, ExtensionResolution(width: 1600, height: 2560, follow: true), 150),
+                           find("virtualDisplay")))
         // 远程终端（TerminalSession）
         XCTAssertTrue(same(Commands.terminalOpen(3, 1, cols: 120, rows: 40, resume: (token: String(repeating: "0f", count: 16), offset: 4096)),
                            find("terminalOpen")))
@@ -127,17 +132,26 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(t["terminal"] as? Bool, true)
         let d = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false)
         XCTAssertNil(d["terminal"])
+        XCTAssertNil(d["route"])
+        for policy in [RoutePolicy.preferDirect, .relayOnly] {
+            let c = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false, route: policy)
+            XCTAssertEqual(c.str("route"), policy.rawValue)
+        }
         XCTAssertNil(d["viewOnly"])
         let v = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: true, viewOnly: true)
         XCTAssertEqual(v["viewOnly"] as? Bool, true)
         XCTAssertNil(v["terminal"])
         XCTAssertNil(d["extension"])
-        let size = ExtensionResolution(width: 1179, height: 2556)
+        XCTAssertNil(d["extensionPosition"])
+        XCTAssertEqual(ExtensionResolution(width: 1179, height: 2556).position, .right)
+        let size = ExtensionResolution(width: 1179, height: 2556, position: .left)
+        XCTAssertEqual(size.oriented(true).position, .left)
         XCTAssertTrue(size.valid)
         XCTAssertFalse(ExtensionResolution(width: 8192, height: 8192).valid)
         let e = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: true, extensionSize: size)
         XCTAssertEqual(e.obj("extension")?.int("width"), size.width)
         XCTAssertEqual(e.obj("extension")?.int("height"), size.height)
+        XCTAssertEqual(e.str("extensionPosition"), "left")
     }
 
     /// 会话事件 `gamepad` 的状态（Rust 的 `GamepadSupport`）；不认识的当作不支持。手柄的状态换算、合并和控制台一样
@@ -158,6 +172,23 @@ final class ProtocolTests: XCTestCase {
             Input.append(&pending, e)
         }
         XCTAssertEqual(pending.compactMap { $0.int("leftX") }, [2, 3, 0])
+    }
+
+    func testExtensionPresetsAndOrientation() {
+        let phone = ExtensionResolution(width: 1080, height: 2400)
+        let wide = ExtensionResolution(width: 2400, height: 1080)
+        XCTAssertEqual(phone.presets, wide.presets)
+        XCTAssertEqual(Array(phone.presets.prefix(2)), [wide, phone])
+        XCTAssertEqual(phone.presets.count, 8)
+        for size in phone.presets {
+            XCTAssertTrue(size.valid)
+            XCTAssertEqual(max(size.width, size.height) * 9, min(size.width, size.height) * 20)
+        }
+        XCTAssertEqual(phone.selecting(.landscape, screen: phone), wide)
+        XCTAssertTrue(wide.selecting(.follow, screen: phone).follow)
+        XCTAssertFalse(wide.selecting(.follow, screen: phone).landscape)
+        XCTAssertEqual(ExtensionResolution(width: 400, height: 400).presets.count, 1)
+        XCTAssertTrue(ExtensionResolution(width: 0, height: 0).presets.isEmpty)
     }
 
     func testExtensionStates() {
@@ -386,6 +417,34 @@ final class GestureTests: XCTestCase {
         func ripple(_ p: CGPoint) {}
         func toggleKeyboard() { events.append("keyboard") }
         func touch(_ id: Int, _ phase: String, _ nx: CGFloat, _ ny: CGFloat) { events.append("touch-\(phase)") }
+    }
+
+    func testSessionInputModeFollowsPreferenceOnPhonesAndComputers() {
+        XCTAssertEqual(Gestures.sessionMode("auto", phone: false, multitouch: false), .trackpad)
+        XCTAssertEqual(Gestures.sessionMode("auto", phone: true, multitouch: true), .multitouch)
+        XCTAssertEqual(Gestures.sessionMode("trackpad", phone: true, multitouch: true), .trackpad)
+        XCTAssertEqual(Gestures.sessionMode("touch", phone: true, multitouch: false), .passthrough)
+        XCTAssertEqual(Gestures.sessionMode("touch", phone: false, multitouch: false), .touch)
+    }
+
+    func testOpeningMenuCancelsDragAndPendingClicks() {
+        let o = Out()
+        let g = Gestures()
+        g.out = o
+        let p = Gestures.P(id: 1, x: 100, y: 100)
+        g.down(p, 0)
+        g.move([.init(id: 1, x: 150, y: 100)], 400)
+        g.cancel()
+        g.up(p, 500)
+        XCTAssertEqual(o.events.filter { $0 != "move" }, ["left↓", "left↑"])
+        o.events.removeAll()
+        for mode in [Gestures.Mode.trackpad, .passthrough] {
+            g.mode = mode
+            g.down(p, 0)
+            g.cancel()
+            g.up(p, 80)
+        }
+        XCTAssertTrue(o.events.isEmpty)
     }
 
     func testTapIsLeftClick() {

@@ -1,7 +1,7 @@
 //! 当前 v10 格式的固定字节样例，覆盖握手、流头、CBOR 消息和媒体包头。
 use airhand_proto::handshake::{
-    Confirm, ControllerIntro, DeviceAction, HandshakeInit, HostVerdict, Pattern, Refusal,
-    SessionMode,
+    Confirm, ControllerIntro, DeviceAction, ExtensionPosition, ExtensionResolution, HandshakeInit,
+    HostVerdict, Pattern, Refusal, SessionMode,
 };
 use airhand_proto::media::VideoHeader;
 use airhand_proto::minicbor::{Decode, Encode};
@@ -29,6 +29,19 @@ fn signal_and_handshake_layout() {
     );
     golden(ServerHello::new(None), "810a");
     golden(ServerHello::new(Some(0)), "820a00");
+    golden(
+        ClientHello::new(Role::Observe, String::new(), String::new()),
+        "840a026060",
+    );
+    golden(
+        HostMsg::PathReport(PathReport {
+            round: 1,
+            state: PathState::RelayFaster,
+            relay_us: Some(8_000),
+            direct_us: Some(45_000),
+        }),
+        "82181881840105191f4019afc8",
+    );
     golden(
         ClientMsg::Register {
             reclaim: None,
@@ -68,6 +81,8 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             mode: SessionMode::Desktop,
+            route: None,
+            extension_position: None,
         },
         "8601625043615785181e190fa0190438f500f580",
     );
@@ -82,6 +97,8 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             mode: SessionMode::Terminal,
+            route: None,
+            extension_position: None,
         },
         "8801625043615785181e190fa0190438f500f480f4f5",
     );
@@ -95,6 +112,8 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             mode: SessionMode::Application,
+            route: None,
+            extension_position: None,
         },
         "8801625043615785181e190fa0190438f500f480f402",
     );
@@ -108,15 +127,30 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             mode: SessionMode::ViewOnly,
+            route: None,
+            extension_position: None,
         },
         "8801625043615785181e190fa0190438f500f580f403",
     );
+    let mode = SessionMode::Extension(ExtensionResolution {
+        width: 1080,
+        height: 1920,
+    });
+    golden(mode, "8304190438190780");
     golden(
-        SessionMode::Extension(airhand_proto::handshake::ExtensionResolution {
-            width: 1080,
-            height: 1920,
-        }),
-        "8304190438190780",
+        ControllerIntro {
+            version: SESSION_VERSION,
+            name: "PC".into(),
+            os: "W".into(),
+            settings: QualitySettings::default(),
+            audio: true,
+            view: vec![],
+            privacy: false,
+            mode,
+            route: None,
+            extension_position: Some(ExtensionPosition::Left),
+        },
+        "8a01625043615785181e190fa0190438f500f580f48304190438190780f601",
     );
     golden(
         SessionMode::DeviceAction(DeviceAction::LockScreen),
@@ -138,6 +172,8 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: true,
             mode: SessionMode::Desktop,
+            route: None,
+            extension_position: None,
         },
         "8701625043615785181e190fa0190438f500f580f5",
     );
@@ -163,6 +199,90 @@ fn signal_and_handshake_layout() {
         "820102",
     );
     golden(Confirm::default(), "a0");
+}
+
+#[test]
+fn virtual_display_is_independent_of_stream_settings() {
+    let settings = VirtualDisplaySettings {
+        width: 1600,
+        height: 2560,
+        scale: 150,
+        follow: true,
+    };
+    golden(
+        ControllerMsg::VirtualDisplay(settings),
+        "82138184190640190a001896f5",
+    );
+    golden(
+        HostMsg::VirtualDisplay(Some(VirtualDisplayStatus {
+            settings,
+            state: VirtualDisplayState::Ready,
+            width: 1600,
+            height: 2560,
+            scale: 150,
+        })),
+        "8217818584190640190a001896f502190640190a001896",
+    );
+    golden(HostMsg::VirtualDisplay(None), "821780");
+    assert!(settings.valid());
+    assert!(VirtualDisplaySettings::default().valid());
+    assert!(
+        !VirtualDisplaySettings {
+            follow: true,
+            ..Default::default()
+        }
+        .valid()
+    );
+    for (width, height, scale) in [
+        (0, 400, 150),
+        (8192, 4321, 150),
+        (800, 400, 110),
+        (u32::MAX, 640, 1),
+    ] {
+        assert!(
+            !VirtualDisplaySettings {
+                width,
+                height,
+                scale,
+                ..settings
+            }
+            .valid()
+        );
+    }
+}
+
+#[test]
+fn screen_annotations() {
+    golden(HostMsg::Annotation { generation: 7 }, "82181b8107");
+    let annotate = |action| ControllerMsg::Annotate {
+        generation: 7,
+        action,
+    };
+    golden(annotate(Annotation::Undo), "82168207820180");
+    golden(annotate(Annotation::Clear), "82168207820280");
+    golden(
+        annotate(Annotation::Stroke {
+            display: 1,
+            color: 0xff3040,
+            width: 4,
+            points: vec![(0, 0), (65535, 32768)],
+        }),
+        "82168207820084011a00ff304004828200008219ffff198000",
+    );
+    let stroke = |width, n| Annotation::Stroke {
+        display: 0,
+        color: 0xffffff,
+        width,
+        points: vec![(65535, 65535); n],
+    };
+    assert!(!stroke(0, 2).valid());
+    assert!(!stroke(33, 2).valid());
+    assert!(!stroke(1, 1).valid());
+    assert!(!stroke(1, 2049).valid());
+    assert!(stroke(32, 2048).valid());
+    assert!(
+        framing::to_vec(&annotate(stroke(32, 2048))).len() < airhand_proto::MAX_CONTROL_MSG - 128
+    );
 }
 
 #[test]
@@ -278,6 +398,14 @@ fn session_messages_layout() {
         );
     }
     golden(ControllerMsg::Mic { enabled: true }, "820a81f5");
+    golden(ControllerMsg::Camera { generation: 7 }, "82158107");
+    golden(
+        HostMsg::Camera {
+            generation: 7,
+            state: CameraState::Streaming,
+        },
+        "82181a820703",
+    );
     golden(
         HostMsg::Privacy {
             state: PrivacyState::On,
@@ -301,6 +429,14 @@ fn session_messages_layout() {
     );
     golden(ControllerMsg::Privacy { on: true }, "820d81f5");
     golden(ControllerMsg::HostMute { on: true }, "821181f5");
+    golden(ControllerMsg::ViewOnly { on: false }, "821481f4");
+    golden(
+        HostMsg::ViewOnly {
+            on: true,
+            locked: true,
+        },
+        "82181982f5f5",
+    );
     golden(
         HostMsg::HostMute {
             on: true,
@@ -311,10 +447,39 @@ fn session_messages_layout() {
     golden(ControllerMsg::Extend { on: true }, "820f81f5");
     golden(ControllerMsg::Extend { on: false }, "820f81f4");
     golden(
+        ControllerMsg::OrientExtension { landscape: true },
+        "821281f5",
+    );
+    golden(
+        ControllerMsg::PositionExtension(ExtensionPosition::Above),
+        "82178102",
+    );
+    golden(
         HostMsg::Extension {
             state: ExtensionState::On,
+            landscape: None,
+            shared: false,
+            position: None,
         },
         "82128103",
+    );
+    golden(
+        HostMsg::Extension {
+            state: ExtensionState::On,
+            landscape: Some(false),
+            shared: true,
+            position: None,
+        },
+        "82128303f4f5",
+    );
+    golden(
+        HostMsg::Extension {
+            state: ExtensionState::On,
+            landscape: None,
+            shared: false,
+            position: Some(ExtensionPosition::Below),
+        },
+        "82128403f6f403",
     );
     golden(
         HostMsg::Gamepad {
@@ -474,8 +639,27 @@ fn multi_display_formats_keep_their_wire_encoding() {
 
 #[test]
 fn application_session_messages() {
-    golden(ControllerMsg::Application { id: None }, "821080");
-    golden(ControllerMsg::Application { id: Some(7) }, "82108107");
+    golden(
+        ControllerMsg::Application {
+            id: None,
+            size: None,
+        },
+        "821080",
+    );
+    golden(
+        ControllerMsg::Application {
+            id: Some(7),
+            size: None,
+        },
+        "82108107",
+    );
+    golden(
+        ControllerMsg::Application {
+            id: Some(7),
+            size: Some([800, 600]),
+        },
+        "8210820782190320190258",
+    );
     golden(
         HostMsg::Applications {
             state: ApplicationState::Active,
@@ -484,10 +668,26 @@ fn application_session_messages() {
                 title: "Test".into(),
                 width: 800,
                 height: 600,
+                frame: None,
             }],
             first_seq: 12,
         },
         "8213830381840764546573741903201902580c",
+    );
+    golden(
+        AppWindow {
+            id: 7,
+            title: "Test".into(),
+            width: 800,
+            height: 600,
+            frame: Some(AppFrame {
+                resizable: true,
+                maximized: false,
+                caption_height: 30,
+                drag: vec![[100, 600]],
+            }),
+        },
+        "8507645465737419032019025884f5f4181e81821864190258",
     );
 }
 
@@ -556,4 +756,35 @@ fn stream_reports_and_quality_keep_their_wire_encoding() {
         hex(&framing::to_vec(&ControllerMsg::Settings(cursor))),
         "82038186181e190fa0190438f500f5"
     );
+}
+
+#[test]
+fn paused_video_is_a_trailing_extension_of_the_old_quality_settings() {
+    // 与旧被控端一样只解前六项，不能把暂停误读成画光标，也不能影响握手里的下一项。
+    #[derive(Decode)]
+    struct Legacy {
+        #[n(0)]
+        fps: u8,
+        #[n(1)]
+        bitrate: u32,
+        #[n(5)]
+        draw_cursor: bool,
+    }
+    for draw_cursor in [false, true] {
+        let paused = QualitySettings {
+            fps: 5,
+            bitrate_kbps: 417,
+            draw_cursor,
+            video_paused: true,
+            ..Default::default()
+        };
+        let wire = framing::to_vec(&(paused, true));
+        let (old, audio): (Legacy, bool) = framing::decode_known(&wire).unwrap();
+        assert_eq!(
+            (old.fps, old.bitrate, old.draw_cursor, audio),
+            (5, 417, draw_cursor, true)
+        );
+        let (new, _): (QualitySettings, bool) = framing::decode_known(&wire).unwrap();
+        assert_eq!(new.sanitized(), paused);
+    }
 }

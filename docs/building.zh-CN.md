@@ -10,21 +10,21 @@
 
 | 系统 | 需要 |
 |---|---|
-| 所有系统 | 较新的 stable Rust（edition 2024）、Node.js 22.18+、CMake（编译 libopus） |
-| Windows | Windows 10/11。WebView2 一般是系统自带的，没有时安装程序会自动下载安装 |
+| 所有系统 | 较新的 stable Rust（edition 2024）、Node.js 22.18+、CMake（编译 libopus，在 Windows 和 Linux 上还编译 libaom） |
+| Windows | Windows 10/11。编译 libaom 需 Perl（可用 Git for Windows 自带的），推荐安装 NASM 加速软件编码。WebView2 一般是系统自带的，没有时安装程序会自动下载安装 |
 | macOS | macOS 13 及以上，Xcode 命令行工具（需 macOS 14.2 或更新的 SDK 来编译麦克风转发，`xcode-select --install`）；CMake 可以用 `brew install cmake` 安装 |
 | Linux | Tauri 的依赖、PulseAudio / PipeWire / GStreamer 开发库，以及硬编与控制台解码视频用的 GStreamer 插件（见下） |
 
 Debian / Ubuntu：
 
 ```bash
-sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-dev \
-  libayatana-appindicator3-dev librsvg2-dev libxdo-dev libpulse-dev libpipewire-0.3-dev \
+sudo apt install build-essential cmake perl nasm pkg-config libssl-dev libwebkit2gtk-4.1-dev \
+  libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 ```
 
-Wayland 被控端运行时还需要 `sudo apt install pipewire gstreamer1.0-pipewire xdg-desktop-portal`，以及与桌面匹配的门户后端（如 `xdg-desktop-portal-gnome` 或 `xdg-desktop-portal-kde`）。装了 `gstreamer1.0-tools` 后可用 `gst-inspect-1.0 pipewiresrc` 检查采集插件。X11 不需要这个插件。
+Wayland 被控端走桌面门户时还需要 `sudo apt install pipewire gstreamer1.0-pipewire xdg-desktop-portal`，以及与桌面匹配的门户后端（如 `xdg-desktop-portal-gnome` 或 `xdg-desktop-portal-kde`）。装了 `gstreamer1.0-tools` 后可用 `gst-inspect-1.0 pipewiresrc` 检查采集插件。X11 和原生 wlr 采集不需要这个插件。原生键盘使用 `libxkbcommon0` 和 `xkb-data`。
 
 ### 服务器地址和证书指纹
 

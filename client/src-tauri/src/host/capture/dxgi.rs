@@ -40,7 +40,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_WAIT_TIMEOUT,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT,
     DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
     DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
     DXGI_OUTPUT_DESC, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1,
@@ -160,6 +160,21 @@ unsafe impl Sync for GpuFrame {}
 impl GpuFrame {
     /// 在 `source` 的设备上新建一个 `w`×`h` 的纹理（还没有画面）
     pub(crate) fn new(source: Arc<D3dSource>, w: u32, h: u32, rotation: Rotation) -> Result<Self> {
+        Ok(Self {
+            texture: Self::allocate(&source, w, h, 0)?,
+            source,
+            width: w,
+            height: h,
+            rotation,
+        })
+    }
+
+    pub(super) fn allocate(
+        source: &D3dSource,
+        w: u32,
+        h: u32,
+        misc: u32,
+    ) -> Result<ID3D11Texture2D> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: w,
             Height: h,
@@ -174,18 +189,12 @@ impl GpuFrame {
             // 和桌面复制给出的纹理一样；视频处理器的输入视图要求其一
             BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
             CPUAccessFlags: 0,
-            MiscFlags: 0,
+            MiscFlags: misc,
         };
         let mut tex = None;
         unsafe { source.device.CreateTexture2D(&desc, None, Some(&mut tex)) }
             .context("CreateTexture2D")?;
-        Ok(Self {
-            texture: tex.ok_or_else(|| anyhow!("the texture is null"))?,
-            source,
-            width: w,
-            height: h,
-            rotation,
-        })
+        tex.ok_or_else(|| anyhow!("the texture is null"))
     }
 
     /// 采集的编号（见 [`super::next_source`]）
@@ -353,19 +362,28 @@ fn outputs() -> Result<Vec<Output>> {
     // 被控端一启动就已经换掉了（见调用处），这里是保险：DXGI 按显卡偏好搬过的显示器复制不了
     ignore_gpu_preference();
     let mut list = Vec::new();
+    // 枚举到末尾才是 NOT_FOUND。其它错误不影响已经找到的显示器，但不能把失败当成确定的无屏。
+    let mut failure = None;
+    let mut remember = |e: &windows::core::Error| {
+        if e.code() != DXGI_ERROR_NOT_FOUND {
+            failure = Some(e.clone());
+        }
+    };
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().context("CreateDXGIFactory1")?;
         let mut ai = 0;
-        while let Ok(adapter) = factory.EnumAdapters1(ai) {
+        while let Ok(adapter) = factory.EnumAdapters1(ai).inspect_err(&mut remember) {
             ai += 1;
             let mut oi = 0;
-            while let Ok(output) = adapter.EnumOutputs(oi) {
+            while let Ok(output) = adapter.EnumOutputs(oi).inspect_err(&mut remember) {
                 oi += 1;
-                let Ok(desc) = output.GetDesc() else { continue };
+                let Ok(desc) = output.GetDesc().inspect_err(&mut remember) else {
+                    continue;
+                };
                 if !desc.AttachedToDesktop.as_bool() {
                     continue;
                 }
-                let Ok(output) = output.cast::<IDXGIOutput1>() else {
+                let Ok(output) = output.cast::<IDXGIOutput1>().inspect_err(&mut remember) else {
                     continue;
                 };
                 list.push(Output {
@@ -375,6 +393,11 @@ fn outputs() -> Result<Vec<Output>> {
                 });
             }
         }
+    }
+    if list.is_empty()
+        && let Some(e) = failure
+    {
+        return Err(e).context("enumerating DXGI outputs");
     }
     // 主显示器排第一，其余按桌面坐标从左到右
     list.sort_by_key(|o| {
@@ -682,8 +705,8 @@ impl Capturer for DxgiCapturer {
                 .map(Some)
         };
         drop(res);
-        // 尽早释放，让 DWM 继续合成
-        let _ = unsafe { self.dup.ReleaseFrame() };
+        // 释放时也可能报 ACCESS_LOST，和获取失败一样交给采集循环重开这一路。
+        unsafe { self.dup.ReleaseFrame() }.context("ReleaseFrame")?;
         let Some(copied) = copied? else {
             // 画面没变：光标动了的话，把它画在最新的画面上
             if draw

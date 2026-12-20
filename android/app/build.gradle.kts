@@ -4,11 +4,11 @@ plugins {
 }
 
 // 产品版本与桌面客户端一致（client/src-tauri/tauri.conf.json）；发布时 CI 按 tag 改写（.github/scripts/set-version.mjs）
-val appVersion = "0.4.5-sun.20"
+val appVersion = "0.5.4-sun.21"
 
-// 0.4.5 正式版的 Android versionCode 是 40599，fork 的每次修改在此基础上递增。
-val appVersionCode = 40599 + requireNotNull(
-    Regex("""0\.4\.5-sun\.([1-9]\d*)""").matchEntire(appVersion)
+// 0.5.4 正式版的 Android versionCode 是 50499，fork 的每次修改在此基础上递增。
+val appVersionCode = 50499 + requireNotNull(
+    Regex("""0\.5\.4-sun\.([1-9]\d*)""").matchEntire(appVersion)
 ).groupValues[1].toInt()
 
 /** 构建参数：先找 Gradle 属性（-Pairhand.server=...），再找环境变量（AIRHAND_SERVER） */

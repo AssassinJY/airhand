@@ -229,6 +229,44 @@ pub struct ControllerIntro {
     /// 会话种类在握手时确定。应用会话在选定窗口之前不发画面，也不能切到桌面。
     #[cbor(n(7), skip_if = "SessionMode::is_desktop")]
     pub mode: SessionMode,
+    /// 只在建立会话时商定。省略仍按时延自动选路。
+    #[n(8)]
+    pub route: Option<RoutePolicy>,
+    /// 独立扩展屏相对本机桌面的位置。单独追加，旧被控端仍能读原来的 [4, 宽, 高]。
+    #[n(9)]
+    pub extension_position: Option<ExtensionPosition>,
+}
+
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[cbor(index_only)]
+#[serde(rename_all = "camelCase")]
+pub enum RoutePolicy {
+    #[default]
+    #[n(0)]
+    Auto,
+    #[n(1)]
+    PreferDirect,
+    #[n(2)]
+    RelayOnly,
+}
+
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[cbor(index_only)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionPosition {
+    #[default]
+    #[n(0)]
+    Right,
+    #[n(1)]
+    Left,
+    #[n(2)]
+    Above,
+    #[n(3)]
+    Below,
 }
 
 /// 扩展屏的实际像素数，与视频编码的短边上限无关。允许竖屏，最多一块 8K 屏。

@@ -1,5 +1,5 @@
-# 发布 fork 标签 v0.4.5-sun.N，各端使用同一产品版本。
-# Android versionCode = 40599 + N。
+# 发布 fork 标签 v0.5.4-sun.N，各端使用同一产品版本。
+# Android versionCode = 50499 + N。
 #
 # 自动更新：客户端从 AIRHAND_UPDATE_REPO 指定的仓库检查 Releases。正式版通道读取正式版本，预发布通道也读取 Pre-release。
 # 客户端按下面的文件名找本平台的安装包，用 GitHub 记下的 SHA-256（没有时用 SHA256SUMS.txt）校验，
@@ -28,7 +28,7 @@ on:
   workflow_dispatch: {} # 仅验证签名，不发布
   push:
     tags:
-      - "v0.4.5-sun.*"
+      - "v0.5.4-sun.*"
   release:
     types: [published, released]
 
@@ -55,7 +55,7 @@ defaults:
 
 jobs:
   prepare:
-    if: github.event_name == 'push' || startsWith(github.event.release.tag_name, 'v0.4.5-sun.')
+    if: github.event_name == 'push' || startsWith(github.event.release.tag_name, 'v0.5.4-sun.')
     name: Prepare
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -69,8 +69,8 @@ jobs:
           AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
         run: |
           tag="$TAG"
-          if [[ ! "$tag" =~ ^v0\.4\.5-sun\.[1-9][0-9]*$ ]]; then
-            echo "::error::Expected v0.4.5-sun.N"
+          if [[ ! "$tag" =~ ^v0\.5\.4-sun\.[1-9][0-9]*$ ]]; then
+            echo "::error::Expected v0.5.4-sun.N"
             exit 1
           fi
 
@@ -129,7 +129,7 @@ jobs:
           if choco install nasm -y --no-progress; then
             echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
           else
-            echo "::warning::NASM is unavailable: OpenH264 is built without assembly"
+            echo "::warning::NASM is unavailable: OpenH264 and libaom are built without assembly"
           fi
 
       - name: Set version
@@ -297,6 +297,27 @@ jobs:
 
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
+
+      # help 只解析构建插件，不重复编译 Rust 或打包 APK。
+      - name: Resolve Gradle plugins
+        working-directory: android
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/gradle-plugins.log"
+          retry_args=()
+          for delay in 0 10 30; do
+            if (( delay > 0 )); then
+              echo "::notice::Retrying Gradle plugin resolution in ${delay}s"
+              sleep "$delay"
+            fi
+            if ./gradlew help --console=plain "${retry_args[@]}" 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            grep -Eiq "could not resolve plugin artifact|could not (GET|HEAD) '?https?://|(connect|read) timed out" "$log" || exit 1
+            retry_args=(--refresh-dependencies --info)
+          done
+          exit 1
 
       - name: Signing key
         env:

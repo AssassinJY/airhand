@@ -94,12 +94,13 @@ use crate::wire::{read_msg, write_msg};
 use airhand_proto::files::FileMsg;
 use airhand_proto::framing;
 use airhand_proto::handshake::{
-    ControllerIntro, DeviceAction, PublicKey, SEAL_OVERHEAD, SessionMode,
+    ControllerIntro, DeviceAction, ExtensionPosition, PublicKey, RoutePolicy, SEAL_OVERHEAD,
+    SessionMode,
 };
 use airhand_proto::media;
 use airhand_proto::session::{
-    ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings,
-    StreamView,
+    Annotation, ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT,
+    QualitySettings, StreamView, VirtualDisplaySettings,
 };
 use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
 use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
@@ -117,7 +118,7 @@ use crate::net::{self, LinkConfig, Reconnect, Report};
 use crate::{Problem, ServerState};
 pub use link::{Established, establish};
 pub use receiver::{FromHost, HostReceiver};
-pub use session::{NoticeView, SessionEvent, SessionUi, UiClosed};
+pub use session::{AvailableTerminal, NoticeView, SessionEvent, SessionUi, UiClosed};
 
 /// 桌面版检查本机剪贴板变化的间隔
 pub const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
@@ -168,6 +169,9 @@ pub enum Clip {
 
 /// 本机剪贴板的双向同步（桌面版；实现见客户端的 `clipboard.rs`）。
 pub trait ClipboardSync: Send + 'static {
+    /// 切换观看权限时丢掉上一次同步状态，恢复后只转发新复制的内容。
+    fn reset(&mut self);
+
     /// 每隔 [`CLIPBOARD_POLL`] 调用一次，只取已完成的读取结果；不得执行或等待系统剪贴板 IO。
     fn poll(&mut self) -> Option<Clip>;
     /// 写入被控端复制的文本
@@ -218,10 +222,11 @@ pub enum Command {
         #[serde(default)]
         stream: u8,
     },
-    /// 应用会话：选择一个窗口，或停止采集并刷新列表。
+    /// 应用会话：选择一个窗口、停止采集并刷新列表，或调整已选窗口的大小。
     Application {
         sid: u32,
         window: Option<u32>,
+        size: Option<[u32; 2]>,
     },
     /// 只看被控端的第 `index` 个显示器（这一路画面的大小只看画质设置）
     Display {
@@ -244,11 +249,24 @@ pub enum Command {
         sid: u32,
         on: bool,
     },
+    ViewOnly {
+        sid: u32,
+        on: bool,
+    },
     /// 打开 / 关闭本机的麦克风（见模块说明的"麦克风"）：打开之后界面把声音包交给 [`ControllerService::mic`]。
     /// 被控端不支持时什么也不做
     Mic {
         sid: u32,
         enabled: bool,
+    },
+    Camera {
+        sid: u32,
+        generation: u32,
+    },
+    Annotate {
+        sid: u32,
+        generation: u32,
+        action: Annotation,
     },
     /// 打开 / 关闭被控端的防窥模式（见模块说明的"防窥模式"）。被控端不支持时什么也不做
     Privacy {
@@ -259,6 +277,18 @@ pub enum Command {
     Extend {
         sid: u32,
         on: bool,
+    },
+    OrientExtension {
+        sid: u32,
+        landscape: bool,
+    },
+    PositionExtension {
+        sid: u32,
+        position: ExtensionPosition,
+    },
+    VirtualDisplay {
+        sid: u32,
+        settings: VirtualDisplaySettings,
     },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
@@ -345,9 +375,15 @@ impl Command {
             | Command::View { sid, .. }
             | Command::Audio { sid, .. }
             | Command::HostMute { sid, .. }
+            | Command::ViewOnly { sid, .. }
             | Command::Mic { sid, .. }
+            | Command::Camera { sid, .. }
+            | Command::Annotate { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::Extend { sid, .. }
+            | Command::OrientExtension { sid, .. }
+            | Command::PositionExtension { sid, .. }
+            | Command::VirtualDisplay { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -370,6 +406,9 @@ type Pending = Arc<Mutex<HashMap<u32, oneshot::Sender<Result<SessionGrant, Probl
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectOptions {
+    /// 本次连接的选路偏好。控制端和被控端都在收集候选之前检查仅中转。
+    #[serde(default)]
+    pub route: RoutePolicy,
     /// 重连凭证：之前连上这个控制码时得到的（[`SessionInfo::resume`]），第一次连接时为 `None`
     #[serde(default)]
     pub resume: Option<ResumeToken>,
@@ -396,12 +435,14 @@ pub struct ConnectOptions {
     pub terminal: bool,
     #[serde(default)]
     pub application: bool,
-    /// 仅观看桌面：握手时确定，不能在会话中开启控制。
+    /// 以仅观看开始桌面会话。
     #[serde(default)]
     pub view_only: bool,
     /// 独立扩展屏会话；首次连接和重连都在握手中传入像素尺寸。
     #[serde(default)]
     pub extension: Option<airhand_proto::handshake::ExtensionResolution>,
+    #[serde(default)]
+    pub extension_position: Option<ExtensionPosition>,
 }
 
 #[derive(Clone)]
@@ -420,6 +461,7 @@ struct Live {
 
 struct SessionHandle {
     tx: queue::Sender,
+    terminal: bool,
     /// 大块通道（剪贴板）：编码好的消息
     bulk: mpsc::Sender<Bytes>,
     task: AbortHandle,
@@ -430,6 +472,7 @@ struct SessionHandle {
     /// 画面确认（控制数据报）
     feedback: Arc<session::Feedback>,
     mic: Mic,
+    camera: crate::camera::Feed,
     files: Files,
     /// 本机刚公告了文件、对方还没放好时扣住的输入（见 [`ControllerService::command`] 的输入）
     held: Arc<Mutex<Option<VecDeque<ControllerMsg>>>>,
@@ -531,6 +574,7 @@ impl ControllerService {
             opts.view,
             opts.privacy && !opts.view_only && opts.extension.is_none(),
         );
+        intro.route = (opts.route != RoutePolicy::Auto).then_some(opts.route);
         intro.mode = match (
             opts.terminal,
             opts.application,
@@ -545,6 +589,7 @@ impl ControllerService {
                 if !size.valid() {
                     return Err(Problem::failed("invalid extension resolution"));
                 }
+                intro.extension_position = opts.extension_position;
                 SessionMode::Extension(size)
             }
             _ => return Err(Problem::failed("conflicting session modes")),
@@ -552,7 +597,9 @@ impl ControllerService {
         let (live, grant, link) = self
             .open_link(code, host_key, pairing.as_deref(), opts.resume, &intro)
             .await?;
-        self.start_session(code, live, grant, link, ui, frontend)
+        self.start_session(
+            code, live, grant, link, ui, frontend, intro.mode, opts.route,
+        )
     }
 
     /// 只连已配对的设备一次。不建可重连的会话，不接入剪贴板；断线时不能推断成功，也不能重发。
@@ -654,6 +701,7 @@ impl ControllerService {
         Ok((live, grant, link))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_session(
         &self,
         code: u32,
@@ -662,6 +710,8 @@ impl ControllerService {
         link: Established,
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
+        session_mode: SessionMode,
+        policy: RoutePolicy,
     ) -> Result<SessionInfo, Problem> {
         let (peer, safety) = (link.peer, link.safety.clone());
         let arrivals = Arc::new(Mutex::new(session::arrivals()));
@@ -670,6 +720,7 @@ impl ControllerService {
         let (tx, rx) = queue::channel();
         let (bulk_tx, bulk_rx) = mpsc::channel(BULK_QUEUE);
         let (mic_tx, mic_rx) = mpsc::channel(MIC_QUEUE);
+        let camera = crate::camera::Feed::new();
         let mic = Mic {
             tx: mic_tx,
             on: AtomicBool::new(false),
@@ -683,13 +734,19 @@ impl ControllerService {
             ControllerPeer(Mutex::new(Some((tx.clone(), bulk_tx.clone())))),
             file_streams,
         );
+        let terminal = session_mode == SessionMode::Terminal;
+        let view_only = session_mode == SessionMode::ViewOnly;
+        tx.set_view_only(view_only);
+        files.set_paused(view_only);
         let remote: Arc<Mutex<Option<RemoteOffer>>> = Arc::default();
         // Ping、画面确认：控制数据报，中转上发、直连通着时直连上也发
         let feedback = Arc::new(session::Feedback::new(link.datagrams));
         // 直连：等被控端发来候选地址
         let (offers_tx, offers) = mpsc::channel(4);
         let answer = tx.clone();
+        let diagnostics = direct::controller::Diagnostics::new(policy);
         let direct = direct::controller::run(direct::controller::Session {
+            diagnostics: diagnostics.clone(),
             endpoint: live.endpoint.clone(),
             punch: live.punch.clone(),
             session_id: grant.session_id,
@@ -723,10 +780,12 @@ impl ControllerService {
             feedback: feedback.clone(),
             paths: link.paths,
             direct: session::Direct {
+                diagnostics,
                 offers: offers_tx,
                 task: Box::pin(direct),
             },
             mic: (grant.session_id, mic_rx, link.mic),
+            camera: (camera.clone(), link.camera),
             files: (files.clone(), files_task),
             remote: remote.clone(),
         };
@@ -746,12 +805,14 @@ impl ControllerService {
             sid,
             SessionHandle {
                 tx,
+                terminal,
                 bulk: bulk_tx,
                 task: handle.abort_handle(),
                 clipboard,
                 arrivals,
                 feedback,
                 mic,
+                camera,
                 files,
                 held: Arc::default(),
                 remote,
@@ -792,8 +853,8 @@ impl ControllerService {
                 return s.tx.send(ControllerMsg::RequestKeyframe { after, stream });
             }
             Command::Display { sid, index } => (sid, ControllerMsg::SelectDisplay { index }),
-            Command::Application { sid, window } => {
-                (sid, ControllerMsg::Application { id: window })
+            Command::Application { sid, window, size } => {
+                (sid, ControllerMsg::Application { id: window, size })
             }
             Command::View { sid, mut streams } => {
                 streams.truncate(airhand_proto::MAX_STREAMS as usize);
@@ -801,17 +862,60 @@ impl ControllerService {
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::HostMute { sid, on } => (sid, ControllerMsg::HostMute { on }),
+            Command::Annotate {
+                sid,
+                generation,
+                action,
+            } => {
+                if generation == 0 || !action.valid() {
+                    return Ok(());
+                }
+                (sid, ControllerMsg::Annotate { generation, action })
+            }
+            Command::ViewOnly { sid, on } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                // 切入立即停止，切出必须等被控端确认。
+                if on {
+                    s.tx.set_view_only(true);
+                    s.files.set_paused(true);
+                    s.mic.on.store(false, Ordering::Relaxed);
+                    s.camera.request(0);
+                }
+                return s.tx.send(ControllerMsg::ViewOnly { on });
+            }
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
             Command::Extend { sid, on } => (sid, ControllerMsg::Extend { on }),
+            Command::OrientExtension { sid, landscape } => {
+                (sid, ControllerMsg::OrientExtension { landscape })
+            }
+            Command::PositionExtension { sid, position } => {
+                (sid, ControllerMsg::PositionExtension(position))
+            }
+            Command::VirtualDisplay { sid, settings } => {
+                (sid, ControllerMsg::VirtualDisplay(settings))
+            }
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
                 s.mic.on.store(enabled, Ordering::Relaxed);
                 return s.tx.send(ControllerMsg::Mic { enabled });
             }
+            Command::Camera { sid, generation } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if s.tx.view_only() || s.terminal {
+                    return Ok(());
+                }
+                s.camera.request(generation);
+                return s.tx.send(ControllerMsg::Camera { generation });
+            }
             Command::Clipboard { sid, text } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if s.tx.view_only() {
+                    return Ok(());
+                }
                 // 文字取代之前公告的文件
                 s.files.withdraw();
                 send_clipboard(&s.bulk, text);
@@ -989,7 +1093,7 @@ impl ControllerService {
     pub fn mic(&self, sid: u32, packet: Bytes) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-        if !s.mic.on.load(Ordering::Relaxed) {
+        if s.tx.view_only() || !s.mic.on.load(Ordering::Relaxed) {
             return Ok(());
         }
         if packet.len() > media::MAX_AUDIO_PACKET || media::AudioHeader::decode(&packet).is_none() {
@@ -1006,11 +1110,25 @@ impl ControllerService {
         Ok(())
     }
 
+    /// 不允许持有旧会话或旧开关代号的采集回调继续送图。
+    pub fn camera(&self, sid: u32, generation: u32, jpeg: Bytes) {
+        if let Some(s) = self.inner.sessions.lock().unwrap().get(&sid)
+            && !s.tx.view_only()
+        {
+            s.camera.push(generation, jpeg);
+        }
+    }
+
     /// 断开会话（[`Command::Disconnect`]）
     pub fn disconnect(&self, sid: u32) {
         if let Some(s) = self.inner.sessions.lock().unwrap().remove(&sid) {
-            let _ = s.tx.send(queue::input(vec![InputEvent::ReleaseAll]));
-            // 给写任务一点时间把"释放按键"发出去
+            // 关掉终端标签后马上再开，不必等旧连接超时才能看到它。意外断线由被控端的 Drop 兜底。
+            let _ = s.tx.send(if s.terminal {
+                terminal(TermRequest::DetachAll)
+            } else {
+                queue::input(vec![InputEvent::ReleaseAll])
+            });
+            // 给写任务一点时间把最后的请求发出去
             let task = s.task;
             self.inner.rt.spawn(async move {
                 tokio::time::sleep(Duration::from_millis(150)).await;

@@ -9,6 +9,7 @@ import app.airhand.android.BuildConfig
 import app.airhand.android.core.Codec
 import app.airhand.android.core.Preset
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RoutePolicy
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -86,6 +87,7 @@ enum class WheelMode(val id: String) {
 data class Settings(
     /** 中转服务器 host:port */
     val server: String = BuildConfig.DEFAULT_SERVER,
+    val route: RoutePolicy = RoutePolicy.AUTO,
     /** 服务器证书指纹，空字符串表示第一次连上时记下服务器的证书（[trustedFp]），之后只认它 */
     val fingerprint: String = BuildConfig.DEFAULT_SERVER_FP,
     /** 没有填指纹时，第一次连上服务器时记下的指纹（Rust 的 serverTrust 事件），和记下它时的服务器地址 */
@@ -114,7 +116,7 @@ data class Settings(
     val showStats: Boolean = false,
     /** 手机上的远程画面跟着手机的方向（重力感应）横 / 竖；关掉时跟着对方的画面走。菜单里都可以手动换 */
     val autoRotate: Boolean = true,
-    /** 双击悬浮圆钮直接呼出或收起虚拟键盘（单击仍打开菜单） */
+    /** 双击侧边线直接呼出或收起虚拟键盘（单击仍打开菜单） */
     val doubleTapKeyboard: Boolean = false,
     /**
      * 对方把光标画进了画面里时（拖动、缩放窗口等）也画本机的光标：跟手，只是和画面里的那个一起有两个。
@@ -151,14 +153,12 @@ data class Settings(
     val terminalFont: Int = TERMINAL_FONT_DEFAULT,
     val terminalAutoKeyboard: Boolean = false,
     val terminalHaptics: Boolean = true,
-    /**
-     * 首页输满控制码（、粘贴控制码）时开终端而不是远程画面：跟着最近一次点的是"终端"还是"连接"
-     * （和桌面控制台按回车接着最近一次的连法一样）
-     */
+    /** 仅用于首页输入、粘贴控制码的连接偏好。保留旧版的三个 JSON 字段。 */
     val preferTerminal: Boolean = false,
-    /** 首页选择了仅观看，输入控制码和点设备都按这个方式连接。 */
     val preferViewOnly: Boolean = false,
     val preferExtension: Boolean = false,
+    /** 共享本机时只允许观看，与作为控制端时的连接偏好无关。 */
+    val hostViewOnly: Boolean = false,
 ) {
     fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
         Quality(fps, kbps, maxShort, adaptive, effective)
@@ -175,6 +175,7 @@ data class Settings(
 
     fun toJson(): JSONObject = JSONObject()
         .put("server", server)
+        .put("route", route.wire)
         .put("fingerprint", fingerprint)
         .put("trustedServer", trustedServer)
         .put("trustedFp", trustedFp)
@@ -210,6 +211,7 @@ data class Settings(
         .put("terminalHaptics", terminalHaptics)
         .put("preferTerminal", preferTerminal)
         .put("preferViewOnly", preferViewOnly)
+        .put("hostViewOnly", hostViewOnly)
         .put("preferExtension", preferExtension)
 
     companion object {
@@ -233,6 +235,7 @@ data class Settings(
             val tips = o.optJSONArray("tipsSeen")
             return Settings(
                 server = o.optString("server", d.server).ifBlank { d.server },
+                route = RoutePolicy.of(o.optStringOrNull("route")),
                 fingerprint = o.optString("fingerprint", d.fingerprint),
                 trustedServer = o.optString("trustedServer", ""),
                 trustedFp = o.optString("trustedFp", ""),
@@ -245,7 +248,7 @@ data class Settings(
                 touchMode = TouchMode.of(o.optStringOrNull("touchMode")),
                 audio = o.optBoolean("audio", d.audio),
                 avSync = o.optBoolean("avSync", d.avSync),
-                codec = o.optString("codec", d.codec),
+                codec = o.optString("codec", d.codec).takeIf { Codec.fromWire(it) in Codec.ANDROID } ?: d.codec,
                 tvScale = ScaleMode.of(o.optStringOrNull("tvScale")),
                 navKeys = o.optBoolean("navKeys", d.navKeys),
                 showStats = o.optBoolean("showStats", d.showStats),
@@ -268,6 +271,7 @@ data class Settings(
                 terminalHaptics = o.optBoolean("terminalHaptics", d.terminalHaptics),
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
                 preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
+                hostViewOnly = o.optBoolean("hostViewOnly", d.hostViewOnly),
                 preferExtension = o.optBoolean("preferExtension", d.preferExtension),
             )
         }
@@ -348,6 +352,10 @@ data class SavedDevice(
     val hostKey: String? = null,
     /** 控制这台 Mac 时互换外接键盘的 Ctrl 和 ⌘（会话菜单的快捷键页里开关，和桌面控制台一样按设备记住） */
     val swapCtrlCommand: Boolean = false,
+    /** 只在新建远程控制会话时请求防窥。 */
+    val autoPrivacy: Boolean = false,
+    /** 新建远程控制会话时请求静音对方的默认输出。 */
+    val autoHostMute: Boolean = false,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
 
@@ -360,6 +368,8 @@ data class SavedDevice(
         .put("lastUsed", lastUsed)
         .put("hostKey", hostKey ?: JSONObject.NULL)
         .put("swapCtrlCommand", swapCtrlCommand)
+        .put("autoPrivacy", autoPrivacy)
+        .put("autoHostMute", autoHostMute)
 
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
@@ -371,6 +381,8 @@ data class SavedDevice(
             lastUsed = o.optLong("lastUsed"),
             hostKey = o.optStringOrNull("hostKey"),
             swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
+            autoPrivacy = o.opt("autoPrivacy") == true,
+            autoHostMute = o.opt("autoHostMute") == true,
         )
     }
 }
@@ -419,6 +431,16 @@ class DeviceStore(context: Context) {
     @Synchronized
     fun setSwapCtrlCommand(code: String, on: Boolean) {
         set(_flow.value.map { if (it.code == code) it.copy(swapCtrlCommand = on) else it })
+    }
+
+    @Synchronized
+    fun setAutoPrivacy(code: String, on: Boolean) {
+        set(_flow.value.map { if (it.code == code) it.copy(autoPrivacy = on) else it })
+    }
+
+    @Synchronized
+    fun setAutoHostMute(code: String, on: Boolean) {
+        set(_flow.value.map { if (it.code == code) it.copy(autoHostMute = on) else it })
     }
 
     @Synchronized

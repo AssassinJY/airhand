@@ -1,10 +1,12 @@
 package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
+import app.airhand.android.core.ExtensionPosition
 import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RoutePolicy
 import app.airhand.android.data.SavedDevice
 import org.json.JSONArray
 import org.json.JSONObject
@@ -163,11 +165,16 @@ object Commands {
         terminal: Boolean = false,
         viewOnly: Boolean = false,
         extension: ExtensionResolution? = null,
+        route: RoutePolicy = RoutePolicy.AUTO,
     ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy).put("cmd", "connect").put("code", code)
         .apply {
+            if (route != RoutePolicy.AUTO) put("route", route.wire)
             if (terminal) put("terminal", true)
             if (viewOnly) put("viewOnly", true)
-            if (extension != null) put("extension", JSONObject().put("width", extension.width).put("height", extension.height))
+            if (extension != null) {
+                put("extension", JSONObject().put("width", extension.width).put("height", extension.height))
+                put("extensionPosition", extension.position.wire)
+            }
         }
 
     /** 连接选项（`ConnectOptions`） */
@@ -185,8 +192,15 @@ object Commands {
     fun keyframe(sid: Int): JSONObject = cmd("keyframe", sid)
     fun display(sid: Int, index: Int): JSONObject = cmd("display", sid).put("index", index)
     fun extend(sid: Int, on: Boolean): JSONObject = cmd("extend", sid).put("on", on)
+    fun orientExtension(sid: Int, landscape: Boolean): JSONObject = cmd("orientExtension", sid).put("landscape", landscape)
+    fun positionExtension(sid: Int, position: ExtensionPosition): JSONObject =
+        cmd("positionExtension", sid).put("position", position.wire)
+    fun virtualDisplay(sid: Int, size: ExtensionResolution, scale: Int): JSONObject =
+        cmd("virtualDisplay", sid).put("settings", JSONObject()
+            .put("width", size.width).put("height", size.height).put("follow", size.follow).put("scale", scale))
     fun audio(sid: Int, enabled: Boolean): JSONObject = cmd("audio", sid).put("enabled", enabled)
     fun hostMute(sid: Int, on: Boolean): JSONObject = cmd("hostMute", sid).put("on", on)
+    fun viewOnly(sid: Int, on: Boolean): JSONObject = cmd("viewOnly", sid).put("on", on)
 
     /** 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */
     fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)

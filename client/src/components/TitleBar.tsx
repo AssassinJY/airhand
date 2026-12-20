@@ -6,7 +6,7 @@
 // 拖动排序、中键关闭、关掉当前标签后显示右边的。设置不是标签，齿轮按钮打开 / 关上它。
 // macOS 上最左边是系统的红绿灯按钮，右边没有窗口按钮。
 // 空白处靠 Tauri 的 data-tauri-drag-region="deep" 拖动窗口：可交互的按钮不会触发拖动。
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../lib/api";
 import { closeTab, fmtCode } from "../lib/actions";
 import { useT } from "../lib/i18n";
@@ -21,6 +21,7 @@ import {
   useSession,
   useSessionTitle,
   useStore,
+  visibleRelay,
   type Session,
 } from "../lib/store";
 import {
@@ -28,6 +29,7 @@ import {
   IconEye,
   IconGrid,
   IconPlus,
+  IconMonitor,
   IconSettings,
   IconTerminal,
   IconAppWindow,
@@ -38,12 +40,12 @@ import {
   IconWinMinimize,
   IconWinRestore,
 } from "./Icons";
+import { useGlassNav } from "./LiquidGlass";
 import { Logo } from "./Logo";
 
 export function TitleBar() {
-  const landing = useStore((s) => !s.sessions.length && s.view === "home");
   return (
-    <header className={`titlebar ${landing ? "landing" : ""} ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""}`} data-tauri-drag-region="deep">
+    <header className={`titlebar ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""}`} data-tauri-drag-region="deep">
       <TabStrip />
       <div className="title-actions">
         <ControlledIndicator />
@@ -64,11 +66,10 @@ function TabStrip() {
   const t = useT();
   const sessions = useStore((s) => s.sessions);
   const view = useStore((s) => s.view);
-  const busy = useStore((s) => s.draft.busy);
   const grid = useStore(showGrid);
   const web = api.kind === "web";
   const newTip = t(web ? "connect.title" : "tabs.newTip");
-  const strip = useRef<HTMLElement>(null);
+  const strip = useGlassNav(view);
 
   // 标签放不下时可以用滚轮横向滚动；切换后把当前标签滚到看得见的地方
   useEffect(() => {
@@ -142,7 +143,9 @@ function TabStrip() {
 
   return (
     <nav className="tabstrip" ref={strip} aria-label={t("tabs.label")}>
-      {/* 主页：Logo 就是它的图标，正在连接时转圈 */}
+      <span className="brand" title={web ? `Airhand · ${t("tabs.web")}` : "Airhand"}>
+        <Logo size={24} />
+      </span>
       <button
         type="button"
         aria-current={view === "home" ? "page" : undefined}
@@ -151,9 +154,7 @@ function TabStrip() {
         onMouseDown={keepFocus}
         onClick={store.goHome}
       >
-        <span className="tab-icon">{busy ? <span className="spinner tiny" /> : <Logo size={sessions.length ? 18 : 26} />}</span>
-        <span className="tab-title">{sessions.length ? t("tabs.home") : "Airhand"}</span>
-        {web && !sessions.length && <span className="web-label">{t("tabs.web")}</span>}
+        <span className="tab-title">{t("tabs.home")}</span>
       </button>
       {grid && (
         <button
@@ -165,7 +166,7 @@ function TabStrip() {
           onMouseDown={keepFocus}
           onClick={() => store.setView("grid")}
         >
-          <IconGrid size={15} />
+          <IconGrid size={17} />
           <span className="tab-count">{sessions.filter(isDesktop).length}</span>
         </button>
       )}
@@ -175,7 +176,7 @@ function TabStrip() {
       ))}
       {sessions.length > 0 && (
         <button type="button" className="tab-add" title={newTip} aria-label={newTip} onMouseDown={keepFocus} onClick={store.goHome}>
-          <IconPlus size={16} />
+          <IconPlus size={18} />
         </button>
       )}
     </nav>
@@ -200,8 +201,9 @@ function SessionTab({
   const app = !terminal && s.application;
   const tabName = app ? s.appWindow?.title ?? t("connect.application") : name;
   const mode = t(terminal ? "terminal.label" : `connect.${s.mode}`);
-  const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}`;
-  const closeTitle = t(api.kind === "web" ? "session.disconnect" : "tabs.closeSession");
+  const multi = useStore((st) => st.servers.length > 1);
+  const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}${multi ? ` · ${s.server}` : ""}`;
+  const closeTitle = t(terminal ? "terminal.disconnect" : api.kind === "web" ? "session.disconnect" : "tabs.closeSession");
   return (
     <div
       data-session={s.id}
@@ -229,15 +231,15 @@ function SessionTab({
             <IconWarn size={14} className="tab-warn" />
           ) : terminal ? (
             // 终端标签：用终端的图标，和同一台电脑的桌面标签区分开
-            <IconTerminal size={15} className={`tab-term ${s.state}`} />
+            <IconTerminal size={18} className={`tab-term ${s.state}`} />
           ) : app ? (
-            <IconAppWindow size={16} className={`tab-term ${s.state}`} />
+            <IconAppWindow size={18} className={`tab-term ${s.state}`} />
           ) : s.extension ? (
-            <IconExtension size={16} className={`tab-term ${s.state}`} />
+            <IconExtension size={18} className={`tab-term ${s.state}`} />
           ) : s.viewOnly ? (
-            <IconEye size={16} className={`tab-term ${s.state}`} />
+            <IconEye size={18} className={`tab-term ${s.state}`} />
           ) : (
-            <span className={`avatar tiny ${s.state}`}>{name.slice(0, 1).toUpperCase()}</span>
+            <IconMonitor size={18} className={`tab-term ${s.state}`} />
           )}
         </span>
         <span className="tab-title">{tabName}</span>
@@ -252,7 +254,7 @@ function SessionTab({
         onMouseDown={keepFocus}
         onClick={() => closeTab(s.id)}
       >
-        <IconClose size={12} />
+        <IconClose size={14} />
       </button>
     </div>
   );
@@ -270,6 +272,7 @@ const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 function ControlledIndicator() {
   const t = useT();
   const n = useStore(controlledBy);
+  const watching = useStore((s) => s.host?.controllers.every((c) => c.viewOnly));
   if (n === 0) return null;
   return (
     <button
@@ -282,7 +285,7 @@ function ControlledIndicator() {
       }}
     >
       <span className="dot live-ring" />
-      <span className="pill-text">{t("tabs.controlled")}</span>
+      <span className="pill-text">{t(watching ? "tabs.watched" : "tabs.controlled")}</span>
       {n > 1 && <span className="pill-count">{n}</span>}
     </button>
   );
@@ -291,19 +294,20 @@ function ControlledIndicator() {
 /** 始终同时显示指示灯和连接状态，点击直达服务器设置。 */
 function ServerIndicator() {
   const t = useT();
-  const status = useStore(serverStatus);
-  const server = useStore((s) => s.server);
-  const app = useStore((s) => s.app);
-  const label = t(`server.${server.state}`);
+  const relay = useStore(visibleRelay);
+  const status = serverStatus(relay);
+  const multi = useStore((s) => s.servers.length > 1);
+  const label = `${t("server.title")} · ${t(`server.${relay.status.state}`)} · ${relay.server}`;
   return (
     <button
-      className={`pill-btn server ${status} ${server.state === "connecting" ? "trying" : ""}`}
-      title={`${t("server.title")} · ${label}${app && server.state === "connected" ? ` · ${app.server}` : ""}`}
-      aria-label={`${t("server.title")} · ${label}`}
+      className={`pill-btn server ${status} ${relay.status.state === "connecting" ? "trying" : ""}`}
+      title={label}
+      aria-label={label}
       onMouseDown={keepFocus}
       onClick={() => store.openSettings("server")}
     >
       <span className="dot" />
+      {multi && <span className="relay-name ellipsis">{relay.name || relay.server}</span>}
       <span className="pill-text">{t(`server.short.${status}`)}</span>
     </button>
   );
@@ -326,7 +330,6 @@ function SettingsButton() {
       onClick={() => store.openSettings()}
     >
       <IconSettings size={18} />
-      <span className="settings-label">{t("settings.title")}</span>
       {update && <span className="title-dot" />}
     </button>
   );

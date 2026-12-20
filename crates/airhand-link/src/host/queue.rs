@@ -46,7 +46,8 @@ const MEDIA_PATH: usize = 0;
 const DISPLAYS: usize = 1;
 const CURSOR: usize = 2;
 const RUMBLE: usize = 3;
-const SLOTS: usize = RUMBLE + MAX_GAMEPADS as usize;
+const PATH_REPORT: usize = RUMBLE + MAX_GAMEPADS as usize;
+const SLOTS: usize = PATH_REPORT + 1;
 
 /// 一条消息在队列里怎么放
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,7 @@ impl Place {
         let queued = |before| Place::Queued { lane, before };
         match msg {
             HostMsg::MediaPath { .. } => Place::Latest(MEDIA_PATH),
+            HostMsg::PathReport(_) => Place::Latest(PATH_REPORT),
             HostMsg::Displays { .. } => Place::Latest(DISPLAYS),
             HostMsg::Hello(_) => queued(Some(DISPLAYS)),
             HostMsg::Cursor { .. } => Place::Latest(CURSOR),
@@ -82,7 +84,11 @@ impl Place {
             | HostMsg::Direct(_)
             // 麦克风、防窥模式、手柄的状态很少变，跟在 Hello 后面按顺序发
             | HostMsg::Mic { .. }
+            | HostMsg::Camera { .. }
+            | HostMsg::Annotation { .. }
             | HostMsg::HostMute { .. }
+            | HostMsg::ViewOnly { .. }
+            | HostMsg::VirtualDisplay(_)
             | HostMsg::Privacy { .. }
             | HostMsg::Extension { .. }
             | HostMsg::Applications { .. }

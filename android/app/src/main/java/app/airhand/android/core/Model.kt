@@ -2,12 +2,14 @@ package app.airhand.android.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 /** 视频编码格式，与 Rust 的 `airhand_proto::session::Codec` 对应（JSON 里是 `wire`，媒体包头里是 `id`） */
 enum class Codec(val id: Int, val wire: String, val mime: String, val label: String) {
     H264(0, "h264", "video/avc", "H.264"),
     H265(1, "h265", "video/hevc", "H.265 / HEVC"),
-    AV1(2, "av1", "video/av01", "AV1");
+    AV1(2, "av1", "video/av01", "AV1"),
+    AV1_HIGH(3, "av1High", "video/av01", "AV1 4:4:4");
 
     companion object {
         /** 不分大小写：之前的版本在设置里存的是 "H264" 这样的 */
@@ -17,6 +19,8 @@ enum class Codec(val id: Int, val wire: String, val mime: String, val label: Str
 
         /** 压缩率从高到低（与桌面控制台相同：AV1 > HEVC > H.264） */
         val PRIORITY = listOf(AV1, H265, H264)
+        /** Android 的编解码候选（按界面顺序）。AV1 High 和 Main 共用 MIME，不能据此认定支持 4:4:4。 */
+        val ANDROID = PRIORITY.reversed()
     }
 }
 
@@ -185,6 +189,25 @@ data class Notice(
     val active: Boolean = false,
 )
 
+enum class RoutePolicy(val wire: String) {
+    AUTO("auto"), PREFER_DIRECT("preferDirect"), RELAY_ONLY("relayOnly");
+
+    companion object {
+        fun of(wire: String?) = entries.firstOrNull { it.wire == wire } ?: AUTO
+    }
+}
+
+data class RouteStats(val state: String, val directMs: Double?, val relayMs: Double?, val family: Int?) {
+    companion object {
+        fun parse(o: JSONObject) = RouteStats(
+            o.optString("state"),
+            o.optDouble("directMs").takeIf { it.isFinite() },
+            o.optDouble("relayMs").takeIf { it.isFinite() },
+            o.optInt("family").takeIf { it == 4 || it == 6 },
+        )
+    }
+}
+
 /**
  * `direct`：被控端当前是否选用直连传输画面和声音，静止画面也会更新。
  * `jitterMs`：往返时延前后两次相差多少（平滑过），还没量过两次时为 null；
@@ -199,6 +222,7 @@ data class Stats(
     val direct: Boolean,
     val jitterMs: Float?,
     val stallPct: Float,
+    val route: RouteStats? = null,
 )
 
 /** 本机的视频解码器（画面上方的状态信息用）：`hardware` 是不是硬件解码；`decodeMs` 一帧解码要多久（平滑过），还没解出来时为 null */
@@ -233,8 +257,35 @@ enum class OsKind(val wire: String) {
     }
 }
 
-data class ExtensionResolution(val width: Int, val height: Int) {
+enum class ExtensionPosition(val wire: String) {
+    LEFT("left"), RIGHT("right"), ABOVE("above"), BELOW("below");
+
+    companion object {
+        fun fromWire(value: String?) = entries.firstOrNull { it.wire == value }
+    }
+}
+
+/** follow 只在本机使用，握手始终传确定的宽高。 */
+data class ExtensionResolution(
+    val width: Int,
+    val height: Int,
+    val follow: Boolean = false,
+    val position: ExtensionPosition = ExtensionPosition.RIGHT,
+) {
     val valid get() = width in 320..8192 && height in 320..8192 && width * height <= 8192 * 4320
+    val landscape get() = width > height
+
+    fun oriented(wide: Boolean, follow: Boolean = this.follow) =
+        if (wide == landscape) copy(follow = follow) else copy(width = height, height = width, follow = follow)
+
+    fun presets(): List<ExtensionResolution> = buildList {
+        for (scale in listOf(1.0, 0.75, 2.0 / 3, 0.5)) {
+            val size = ExtensionResolution((width * scale).roundToInt(), (height * scale).roundToInt())
+            if (!size.valid) continue
+            add(size.oriented(true))
+            if (size.width != size.height) add(size.oriented(false))
+        }
+    }
 }
 
 /** 对方的无线扩展屏（会话事件 `extension`），只对本会话生效。 */

@@ -1,15 +1,18 @@
 package app.airhand.android.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,7 +25,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,10 +36,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -109,7 +112,7 @@ internal fun QualityControls(
     var editing by rememberSaveable { mutableStateOf<QualityParameter?>(null) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(if (inSession) R.string.menu_quality else R.string.default_quality),
+            Text(stringResource(if (inSession) R.string.quality_presets else R.string.default_quality),
                 style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             if (preset == null) Text(stringResource(R.string.quality_custom), style = MaterialTheme.typography.labelLarge, color = colors.primary)
         }
@@ -118,38 +121,16 @@ internal fun QualityControls(
                 FilterChip(selected = p == preset, onClick = { onQuality(p.quality(q.codec)) }, label = { Text(presetName(p)) })
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            QualityParameter.entries.forEach { param ->
-                Surface(
-                    onClick = { editing = param },
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surfaceContainerHigh,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Column(Modifier.padding(horizontal = 9.dp, vertical = 12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(param.title), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                            Icon(Icons.Outlined.Edit, null, Modifier.size(14.dp), tint = colors.onSurfaceVariant)
-                        }
-                        Text(param.label(param.value(q)), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleSmall)
-                    }
-                }
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().toggleable(q.adaptive, role = Role.Switch) { onQuality(q.copy(adaptive = it)) }
-                .padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(stringResource(R.string.quality_adaptive))
-                Text(stringResource(R.string.quality_adaptive_hint), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            }
-            Switch(q.adaptive, onCheckedChange = null)
-        }
+        QualityFields(q, inSession) { editing = it }
+        ToggleRow(
+            title = stringResource(R.string.quality_adaptive),
+            desc = stringResource(R.string.quality_adaptive_hint),
+            checked = q.adaptive,
+            horizontalPadding = 0.dp,
+        ) { onQuality(q.copy(adaptive = it)) }
         Text(stringResource(R.string.codec), style = MaterialTheme.typography.titleSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            (listOf<Codec?>(null) + Codec.entries).forEach { c ->
+            (listOf<Codec?>(null) + Codec.ANDROID).forEach { c ->
                 FilterChip(
                     selected = preferred == c,
                     enabled = c == null || c in available,
@@ -173,6 +154,46 @@ internal fun QualityControls(
         ParameterDialog(param, param.value(q), onDismiss = { editing = null }) {
             editing = null
             onQuality(param.apply(q, it))
+        }
+    }
+}
+
+/** 窄屏、大字体和会话侧栏里，三个参数分别占一行，给名称和码率单位留出空间。 */
+@Composable
+private fun QualityFields(q: Quality, inSession: Boolean, onEdit: (QualityParameter) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (inSession || maxWidth < 312.dp * LocalDensity.current.fontScale) {
+            Column(Modifier.clip(RoundedCornerShape(14.dp)).background(colors.onSurface.copy(alpha = 0.075f))) {
+                QualityParameter.entries.forEach { param ->
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onEdit(param) }.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(stringResource(param.title), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Text(param.label(param.value(q)), style = MaterialTheme.typography.titleSmall, color = colors.primary)
+                        Icon(Icons.Outlined.Edit, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                    }
+                }
+            }
+        } else Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            QualityParameter.entries.forEach { param ->
+                Surface(
+                    onClick = { onEdit(param) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceContainerHigh,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(Modifier.padding(horizontal = 9.dp, vertical = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(param.title), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                            Icon(Icons.Outlined.Edit, null, Modifier.size(14.dp), tint = colors.onSurfaceVariant)
+                        }
+                        Text(param.label(param.value(q)), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+            }
         }
     }
 }

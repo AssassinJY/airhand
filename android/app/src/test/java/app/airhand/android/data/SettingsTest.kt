@@ -3,6 +3,7 @@ package app.airhand.android.data
 import app.airhand.android.core.Codec
 import app.airhand.android.core.Preset
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RoutePolicy
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,6 +11,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsTest {
+    @Test fun routePreferenceDefaultsAndRoundTrips() {
+        assertEquals(RoutePolicy.AUTO, Settings.parse(JSONObject()).route)
+        assertEquals(RoutePolicy.AUTO, Settings.parse(JSONObject().put("route", "unknown")).route)
+        for (route in RoutePolicy.entries) {
+            assertEquals(route, Settings.parse(Settings(route = route).toJson()).route)
+        }
+    }
+
     @Test fun languageFollowsSystemUnlessExplicitlyChosen() {
         assertEquals(AppLanguage.SYSTEM, Settings.parse(JSONObject()).language)
         assertEquals(AppLanguage.SYSTEM, Settings.parse(JSONObject().put("language", "unknown")).language)
@@ -34,6 +43,12 @@ class SettingsTest {
         assertEquals(Settings().quality(), Settings.parse(bad).quality())
     }
 
+    @Test fun unsupportedCodecPreferenceFallsBackToAuto() {
+        val settings = Settings.parse(JSONObject().put("codec", "av1High"))
+        assertEquals("", settings.codec)
+        assertEquals(Settings().quality(), settings.quality())
+    }
+
     @Test fun bitrateRoundTripsAtKbpsPrecision() {
         for (kbps in listOf(100, 501, 1001, 37250, 99999, 100000)) {
             assertEquals(kbps, Quality.parseMbps(Quality.mbps(kbps)))
@@ -49,6 +64,10 @@ class SettingsTest {
         assertFalse(Settings.parse(JSONObject()).preferViewOnly)
         val viewer = Settings(preferViewOnly = true)
         assertEquals(viewer, Settings.parse(viewer.toJson()))
+        assertFalse(viewer.hostViewOnly)
+        val host = Settings(hostViewOnly = true)
+        assertEquals(host, Settings.parse(host.toJson()))
+        assertFalse(host.preferViewOnly)
     }
 
     @Test
@@ -97,7 +116,7 @@ class SettingsTest {
         assertEquals(600, Settings.parse(JSONObject().put("touchScrollSpeed", 600)).touchScrollSpeed)
     }
 
-    /** 顶部状态浮窗、自动旋转与双击浮标开关键盘：默认值与持久化 */
+    /** 顶部状态浮窗、自动旋转与双击侧边线开关键盘：默认值与持久化 */
     @Test
     fun displayAndInteractionPreferences() {
         val def = Settings()

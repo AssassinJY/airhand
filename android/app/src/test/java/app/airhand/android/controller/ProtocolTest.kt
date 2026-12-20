@@ -3,10 +3,13 @@ package app.airhand.android.controller
 import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.ExtensionState
+import app.airhand.android.core.ExtensionPosition
 import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RoutePolicy
+import app.airhand.android.core.RouteStats
 import app.airhand.android.core.SystemAction
 import app.airhand.android.data.SavedDevice
 import org.json.JSONArray
@@ -78,8 +81,12 @@ class ProtocolTest {
             }
         }
         assertEquals(0, Media.kind(ByteArray(10)))
-        // 不认识的编码格式：不猜成 H.264
         val first = bytes(media.getJSONObject(0).getString("hex"))
+        // AV1 High 有独立的协议编号，不能当作普通 AV1。
+        first[2] = 3
+        assertEquals(Codec.AV1_HIGH, Media.video(first)?.codec)
+        assertEquals(Codec.AV1_HIGH, Codec.fromWire("av1High"))
+        // 不认识的编码格式：不猜成 H.264
         first[2] = 9
         assertEquals(null, Media.video(first))
         assertEquals(media.getJSONObject(0).getInt("seq"), Media.seq(first))
@@ -122,9 +129,13 @@ class ProtocolTest {
         assertSame(want["display"], Commands.display(3, 1))
         assertSame(want["audio"], Commands.audio(3, true))
         assertSame(want["hostMute"], Commands.hostMute(3, true))
+        assertSame(want["viewOnly"], Commands.viewOnly(3, true))
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
         assertSame(want["privacy"], Commands.privacy(3, true))
         assertSame(want["extend"], Commands.extend(3, true))
+        assertSame(want["orientExtension"], Commands.orientExtension(3, false))
+        assertSame(want["positionExtension"], Commands.positionExtension(3, ExtensionPosition.ABOVE))
+        assertSame(want["virtualDisplay"], Commands.virtualDisplay(3, ExtensionResolution(1600, 2560, true), 150))
         assertSame(want["disconnect"], Commands.disconnect(3))
         // 远程终端（TerminalSession）
         assertSame(want["terminalOpen"], Commands.terminalOpen(3, 1, 120, 40, "0f".repeat(16) to 4096L))
@@ -142,9 +153,9 @@ class ProtocolTest {
         // Android 不用的：画面确认走 Native.ctlAck，剪贴板由自己同步，还不能把手机的麦克风交给对方，
         // 只看对方的一个显示器（同时看几个是 view），手机的剪贴板换成文字时不用撤回分享的文件（分享不是复制）
         assertEquals(
-            setOf("ack", "application", "clipboardSync", "clipboardCleared", "mic", "view"),
+            setOf("ack", "annotate", "application", "camera", "clipboardSync", "clipboardCleared", "mic", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "hostMute", "clipboard", "privacy", "extend", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "hostMute", "viewOnly", "clipboard", "privacy", "extend", "orientExtension", "positionExtension", "virtualDisplay", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )
@@ -188,6 +199,11 @@ class ProtocolTest {
     fun terminalConnectOption() {
         val q = Quality(30, 4000, 1080, true, Codec.H264)
         assertTrue(Commands.connect("123456", null, q, terminal = true).getBoolean("terminal"))
+        assertEquals("relayOnly", Commands.connect("123456", null, q, terminal = true, route = RoutePolicy.RELAY_ONLY).getString("route"))
+        assertEquals("preferDirect", Commands.connect("123456", null, q, route = RoutePolicy.PREFER_DIRECT).getString("route"))
+        val diagnostic = RouteStats.parse(JSONObject("""{"state":"relayFaster","directMs":14.5,"relayMs":6,"family":6}"""))
+        assertEquals(RouteStats("relayFaster", 14.5, 6.0, 6), diagnostic)
+        assertNull(RouteStats.parse(JSONObject()).directMs)
         assertFalse(Commands.connect("123456", null, q).has("terminal"))
         val viewer = Commands.connect("123456", null, q, viewOnly = true)
         assertTrue(viewer.getBoolean("viewOnly"))
@@ -224,9 +240,42 @@ class ProtocolTest {
         assertFalse(ExtensionResolution(0, 1080).valid)
         assertFalse(ExtensionResolution(8000, 8000).valid)
         assertFalse(Commands.connect("123456", null, q).has("extension"))
+        assertFalse(Commands.connect("123456", null, q).has("extensionPosition"))
+        assertEquals("right", Commands.connect("123456", null, q, extension = size).getString("extensionPosition"))
+        val rotated = size.copy(position = ExtensionPosition.LEFT).oriented(true)
+        assertEquals("left", Commands.connect("123456", null, q, extension = rotated).getString("extensionPosition"))
+        assertNull(ExtensionPosition.fromWire("diagonal"))
         val ext = Commands.connect("123456", null, q, extension = size).getJSONObject("extension")
         assertEquals(1080, ext.getInt("width"))
         assertEquals(2400, ext.getInt("height"))
+    }
+
+    @Test
+    fun extensionPositionIsIndependentOfRotationAndLockedWhileShared() {
+        val square = RemoteSession.ExtensionDisplay(ExtensionResolution(900, 900), ExtensionState.ON)
+        assertFalse(square.canMove)
+        val ready = square.copy(positionSupported = true)
+        assertTrue(ready.canMove)
+        assertFalse(ready.canRotate)
+        assertFalse(ready.copy(shared = true).canMove)
+        assertFalse(ready.copy(state = ExtensionState.STARTING).canMove)
+    }
+
+    @Test
+    fun extensionPresetsUseBothOrientationsAndKeepAspectRatio() {
+        val phone = ExtensionResolution(1080, 2400)
+        val wide = ExtensionResolution(2400, 1080)
+        assertEquals(wide.presets(), phone.presets())
+        assertEquals(listOf(wide, phone), phone.presets().take(2))
+        assertEquals(8, phone.presets().size)
+        for (size in phone.presets()) {
+            assertTrue(size.valid)
+            assertEquals(maxOf(size.width, size.height) * 9, minOf(size.width, size.height) * 20)
+        }
+        assertEquals(wide.copy(follow = true), phone.oriented(true, follow = true))
+        assertEquals(phone, phone.oriented(false))
+        assertEquals(1, ExtensionResolution(400, 400).presets().size)
+        assertTrue(ExtensionResolution(0, 0).presets().isEmpty())
     }
 
     @Test

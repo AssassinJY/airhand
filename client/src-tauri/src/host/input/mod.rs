@@ -17,6 +17,8 @@ mod wayland;
 #[cfg(windows)]
 mod windows;
 #[cfg(target_os = "linux")]
+mod wlr;
+#[cfg(target_os = "linux")]
 mod x11;
 
 use airhand_proto::session::{DisplayInfo, InputEvent};
@@ -306,6 +308,7 @@ mod x11_tests {
                 .map(|(c, d)| InputEvent::Key {
                     code: c.to_string(),
                     down: *d,
+                    caps_lock: None,
                 })
                 .collect::<Vec<_>>()
         };

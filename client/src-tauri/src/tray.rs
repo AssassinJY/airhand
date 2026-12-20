@@ -172,17 +172,7 @@ fn needs_attention(st: &AppStatus) -> bool {
     if st.service.is_some_and(|s| !s.connected && !s.running) {
         return true;
     }
-    if host_known(st) && st.host.pairing_locked {
-        return true;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let p = crate::host::macos::permissions();
-        if !p.screen || !p.input {
-            return true;
-        }
-    }
-    false
+    (host_known(st) && st.host.pairing_locked) || st.missing_permissions.is_some()
 }
 
 fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
@@ -194,7 +184,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         0
     };
     if controllers > 0 {
-        menu.append(&label(app, format!("● {}", controlled_by(controllers)))?)?;
+        menu.append(&label(app, format!("● {}", controlled_by(st)))?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
 
@@ -392,7 +382,14 @@ fn update_item(app: &AppHandle, menu: &Menu<Wry>, u: &UpdateStatus) -> tauri::Re
     Ok(())
 }
 
-fn controlled_by(n: usize) -> String {
+fn controlled_by(st: &AppStatus) -> String {
+    let n = st.host.controllers.len();
+    if st.host.controllers.iter().all(|c| c.view_only) {
+        return match n {
+            1 => tr!("1 个设备正在观看", "1 device is viewing this screen"),
+            _ => tr!("{n} 个设备正在观看", "{n} devices are viewing this screen"),
+        };
+    }
     match n {
         1 => tr!("正在被 1 个控制端控制", "Being controlled by 1 controller"),
         _ => tr!(
@@ -418,7 +415,7 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
     let controllers = st.host.controllers.len();
     let mut tip = format!("Airhand · {}", headline(st));
     if host_known(st) && controllers > 0 {
-        tip = format!("{tip}\n{}", controlled_by(controllers));
+        tip = format!("{tip}\n{}", controlled_by(st));
     }
     // 找到了新版本：鼠标停在图标上就看得到
     if let UpdateState::Available { release } = &st.update.state
@@ -433,6 +430,24 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn permissions_only_come_from_the_watcher() {
+        use crate::host::macos::Permissions as Granted;
+        use crate::status::Permissions;
+
+        // 初次建菜单时还没发起录屏请求，不该自行探测辅助功能。
+        let mut st = AppStatus::default();
+        assert!(!needs_attention(&st));
+        for (screen, input) in [(false, false), (false, true), (true, false), (true, true)] {
+            st.missing_permissions = Permissions::missing(Granted { screen, input });
+            assert_eq!(needs_attention(&st), !screen || !input);
+            if let Some(missing) = st.missing_permissions {
+                assert_eq!((missing.screen, missing.input), (!screen, !input));
+            }
+        }
+    }
 
     #[test]
     fn lock_toggle_tracks_the_host_not_the_relay() {

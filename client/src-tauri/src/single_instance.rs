@@ -170,9 +170,12 @@ pub fn acquire(_activate: bool) -> Option<Guard> {
     use objc2_core_foundation::{CFMessagePort, CFString};
 
     // 每个用户一个实例（不同用户的 bootstrap 命名空间本来就是分开的，带上 uid 更保险）
-    let name = CFString::from_str(&format!("app.airhand.single-instance.{}", unsafe {
-        libc::getuid()
-    }));
+    let mut name = format!("app.airhand.single-instance.{}", unsafe { libc::getuid() });
+    // 测试用独立的 Mach 端口，允许已安装的客户端和其他测试进程同时运行。
+    if cfg!(test) {
+        name.push_str(&format!(".test.{}", std::process::id()));
+    }
+    let name = CFString::from_str(&name);
     let running = || CFMessagePort::new_remote(None, Some(&name)).is_some();
     if running() {
         return None;

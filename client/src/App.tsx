@@ -6,13 +6,15 @@ import { Popouts } from "./components/PopoutView";
 import { SessionView } from "./components/SessionView";
 import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
+import { WallpaperProvider } from "./components/Wallpaper";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
-import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast, syncKeyboardLock } from "./lib/actions";
+import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast } from "./lib/actions";
 import { api } from "./lib/api";
-import { supportedDecoders } from "./lib/codec";
+import { supportedWebDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
 import { markPlatform } from "./lib/platform";
-import { isDesktop, store, useStore } from "./lib/store";
+import { isDesktop, observeServer, store, useStore } from "./lib/store";
+import { watchVisibility } from "./lib/visibility";
 
 markPlatform();
 
@@ -60,22 +62,26 @@ function Main() {
   const immersive = useStore((s) => s.immersive);
 
   useEffect(() => {
+    const unVisibility = watchVisibility(document, store.setConsoleHidden, api.frame?.visibilityWindow());
     const unLang = api.onLangChanged(setLang);
-    void api.appInfo().then((info) => {
-      store.setApp(info);
+    let live = true;
+    // 设备偏好也就绪后才开放连接：直接输入控制码和点击设备要用同一份防窥和静音设置。
+    void Promise.all([api.appInfo(), api.serverSettings?.get().catch((e) => {
+      console.warn("can't load relay servers", e);
+      return undefined;
+    }), loadDevices()]).then(([info, cfg]) => {
+      if (!live) return;
+      store.configureServers(info, cfg);
       setLang(info.lang);
     });
-    void api.serverStatus().then(store.setServer);
+    const unServer = observeServer(api);
     // 本机的被控端（桌面版）：主页上的控制码、谁在控制本机，设置里本机的选项
     const unHost = api.host?.onChanged(store.setHost);
     void api.host?.state().then(store.setHost);
     // 自动更新（桌面版）：设置里显示，找到新版本时齿轮上有个小点
     const unUpdate = api.updates?.onChanged(store.setUpdate);
     void api.updates?.status().then(store.setUpdate);
-    void loadDevices();
-    void supportedDecoders().then(store.setDecoders);
-    const unStatus = api.onServerStatus(store.setServer);
-    const unOnline = api.onHostOnline(store.hostOnline);
+    void supportedWebDecoders().then(store.setWebDecoders);
     // 关闭窗口（标题栏的关闭按钮、任务栏、Alt+F4、macOS 的红灯）：有会话时先确认
     const unClose = api.frame?.onCloseRequested(allowClose);
     const onKey = (e: KeyboardEvent) => {
@@ -115,8 +121,9 @@ function Main() {
     document.addEventListener("fullscreenchange", onFullscreenChange);
     const unWinFs = api.onWindowFullscreenExit(exitImmersive);
     return () => {
-      unStatus();
-      unOnline();
+      unVisibility();
+      live = false;
+      unServer();
       unLang();
       unHost?.();
       unUpdate?.();
@@ -133,30 +140,31 @@ function Main() {
   const wasImmersive = useRef(immersive);
   useEffect(() => {
     if (wasImmersive.current && !immersive) void applyFullscreen(false);
-    if (wasImmersive.current && immersive) syncKeyboardLock();
     wasImmersive.current = immersive;
-  }, [immersive, view]);
+  }, [immersive]);
 
   const active = sessions.find((s) => s.id === view);
 
   return (
     <div className={`app ${immersive ? "immersive" : ""}`}>
-      {!immersive && <TitleBar />}
-      <main className="main">
-        {view === "settings" ? (
-          <SettingsView />
-        ) : view === "grid" && sessions.some(isDesktop) ? (
-          <GridView />
-        ) : active?.kind === "terminal" ? (
-          <Suspense fallback={null}>
-            <TerminalView key={active.id} s={active} />
-          </Suspense>
-        ) : active ? (
-          <SessionView key={active.id} s={active} />
-        ) : (
-          <HomeView />
-        )}
-      </main>
+      <WallpaperProvider visible={!active && !immersive}>
+        {!immersive && <TitleBar />}
+        <main className="main">
+          {view === "settings" ? (
+            <SettingsView />
+          ) : view === "grid" && sessions.some(isDesktop) ? (
+            <GridView />
+          ) : active?.kind === "terminal" ? (
+            <Suspense fallback={null}>
+              <TerminalView key={active.id} s={active} />
+            </Suspense>
+          ) : active ? (
+            <SessionView key={active.id} s={active} />
+          ) : (
+            <HomeView />
+          )}
+        </main>
+      </WallpaperProvider>
       <ConfirmDialog />
       {/* 放在单独窗口里的显示器：界面渲染到那些窗口里（portal） */}
       <Popouts />

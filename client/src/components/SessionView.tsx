@@ -9,21 +9,25 @@ import {
   useSyncExternalStore,
 } from "react";
 import { closeTab, fmtCode, openSession, toggleFullscreen } from "../lib/actions";
+import { watchLocalScreen } from "../lib/local-screen";
+import { ORIENTATIONS } from "../lib/connection-form";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { IS_MAC, IS_WINDOWS } from "../lib/input";
 import { MODIFIER_KEYS, type Modifier } from "../lib/modifiers";
 import { LocalFiles } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
+import { OS } from "../lib/platform";
 import { errorText, gamepadHint, noticeText, sessionStateText } from "../lib/messages";
 import { CODEC_LABEL } from "../lib/presets";
 import { MULTI_DISPLAY_LAYOUTS } from "../lib/screens";
 import { SCROLL_STYLES } from "../lib/scroll-style";
-import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
+import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession, type ScaleMode } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
   IconAppWindow,
   IconArrowLeft,
+  IconCamera,
   IconChevron,
   IconClipboard,
   IconController,
@@ -49,10 +53,15 @@ import {
   IconWarn,
 } from "./Icons";
 import { Popover } from "./Popover";
+import { RouteIndicator } from "./Route";
 import { SessionOverlay } from "./SessionOverlay";
+import { SystemShortcuts } from "./SystemShortcuts";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
+import { VirtualDisplayPanel } from "./VirtualDisplayPanel";
+import { ExtensionPositionPicker } from "./ExtensionPositionPicker";
 import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
+import { AnnotationPanel, AnnotationToggle } from "./Annotation";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
@@ -71,7 +80,7 @@ export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: 
   }, [s, interactive]);
   const native = interactive && s.scaleMode === "native";
   // 自动滚动、边缘滚动时不显示滚动条（见 scroll-style.ts）
-  return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;
+  return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && !s.annotating && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;
 }
 
 type Combo = { label: MsgKey; keys: string[] };
@@ -125,9 +134,11 @@ type Menu =
   | "scale"
   | "keys"
   | "display"
+  | "virtualDisplay"
   | "clipboard"
   | "audio"
   | "mic"
+  | "camera"
   | "privacy"
   | "gamepad"
   | "sessions";
@@ -147,7 +158,24 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
+  useEffect(() => {
+    if (!s.virtualDisplay && menu === "virtualDisplay") setMenu(null);
+  }, [s.virtualDisplay, menu]);
+  useEffect(() => {
+    if (s.viewOnly) {
+      setMenu(null);
+      setDropping(false);
+    }
+  }, [s.viewOnly]);
   const [toast, setToast] = useState<string | null>(null);
+  const wasAnnotating = useRef(false);
+  useEffect(() => {
+    // 被控端锁屏或无法显示标注：提示接下来的点击会恢复为操作。
+    if (wasAnnotating.current && !s.annotationGeneration && s.state === "live" && !s.viewOnly && !s.privacyWanted) {
+      setToast(t("annotation.unavailable"));
+    }
+    wasAnnotating.current = s.annotating;
+  }, [s, s.annotating, s.annotationGeneration]);
   // 这里接着的手柄（接上、拔掉时刷新）
   useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
   const pads = gamepads.pads;
@@ -159,6 +187,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
     s.focus();
   }, [s]);
   const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
+
+  const followScreen = s.extension?.follow && s.extensionRotatable && s.extensionState === "on" && s.state === "live" && s.sid !== null;
+  useEffect(() => {
+    if (followScreen) return watchLocalScreen(({ width, height }) => {
+      if (s.extension?.follow && width !== height) s.orientExtension(width > height);
+    });
+  }, [s, followScreen, s.extension?.width]);
 
   useEffect(() => {
     if (!toast) return;
@@ -196,6 +231,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const st = s.stats;
   const live = s.state === "live";
+  const canSendCamera = !s.viewOnly && s.cameraState !== null && s.cameraState !== "unsupported";
+  const canOutputScreen = api.kind === "desktop" && OS !== "mac" && !s.application;
+  const videoOn = s.cameraEnabled || s.screenEnabled;
+  const videoProblem = s.cameraError || [s.cameraState, s.screenState].some(
+    (state) => state && !["available", "ready", "streaming"].includes(state));
+  const videoLabel = t(s.cameraEnabled ? "camera.sharing" : s.screenEnabled ? "camera.outputOn" : "camera.title");
   const notice = s.privacyWarning ? privacyHint(s) : s.notice && noticeText(s.notice, s.hostPlatform);
   const privacyLabel = s.privacyState === "screenOnly" ? t("privacy.screenOnly")
     : s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy");
@@ -245,14 +286,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
           <div className="addr-stats">
             {live && s.application && !s.appWindow ? null : live ? (
               <>
-                <span>{Math.round(st.fps)} fps</span>
+                <span title={s.metalFps == null ? undefined : `Metal: ${Math.round(s.metalFps)} fps`}>{Math.round(st.fps)} fps</span>
                 <span>{fmtKbps(st.kbps)}</span>
                 <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
-                {st.direct !== null && (
-                  <span className="muted" title={t("session.pathTitle")}>
-                    {st.direct ? t("session.direct") : t("session.relayed")}
-                  </span>
-                )}
                 {s.syncActive && s.syncStats.videoDelayMs >= 5 && (
                   <span className="muted" title={t("session.syncTitle")}>
                     {t("session.sync", { ms: Math.round(s.syncStats.videoDelayMs) })}
@@ -268,6 +304,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               <span className="muted">{sessionStateText(s)}</span>
             )}
           </div>
+          {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={s} />}
           {s.encoder && live && (
             <span className={`tag ${s.encoder.hardware ? "hw" : ""}`} title={s.encoder.name}>
               <IconCpu size={13} />
@@ -279,10 +316,24 @@ export function SessionView({ s }: { s: RemoteSession }) {
         </div>
 
         <div className="tb-right">
-          {s.viewOnly && <span className="badge" title={t("connect.viewOnlyTip")}><IconEye size={16} />{t("connect.viewOnly")}</span>}
+          <SystemShortcuts s={s} screen={s.screen} />
+          {live && s.viewOnlyLocked === false ? (
+            <button type="button" className={`tb-btn ${s.viewOnly ? "" : "icon"}`}
+              aria-pressed={s.viewOnly} aria-label={t("connect.viewOnly")} disabled={s.viewOnlyPending}
+              title={t(s.viewOnly ? "session.resumeControl" : "session.watchOnly")}
+              onClick={() => { s.setViewOnly(!s.viewOnly); closeMenu(); }}>
+              <IconEye size={18} />
+              {s.viewOnly && <span>{t("connect.viewOnly")}</span>}
+            </button>
+          ) : s.viewOnly && (
+            <span className="badge" role="status"
+              title={t(s.hostPlatform === "ios" ? "notice.iosViewOnly" : "connect.viewOnlyTip")}>
+              <IconEye size={16} />{t(s.viewOnlyLocked ? "session.watchLocked" : "connect.viewOnly")}
+            </span>
+          )}
           {live && s.mode === "desktop" && s.hostPlatform === "windows" && (
             <button className="tb-btn icon" title={t("apps.alongside")} aria-label={t("apps.alongside")}
-              onClick={() => void openSession(s.code, s.settings, { mode: "application" })}>
+              onClick={() => void openSession(s.code, s.settings, { mode: "application", server: s.server })}>
               <IconAppWindow size={18} />
             </button>
           )}
@@ -299,9 +350,49 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
             </>
           )}
-          {s.extension && <span className="badge" title={t("extension.on")}>
-            <IconExtension size={16} />{t("connect.extension")} · {s.extension.width}×{s.extension.height}
-          </span>}
+          {s.virtualDisplay && (
+            <div className="menu-anchor">
+              <button className="tb-btn" title={t("virtual.title")} aria-label={t("virtual.title")} aria-expanded={menu === "virtualDisplay"}
+                disabled={!live} onClick={() => toggleMenu("virtualDisplay")}>
+                <IconMonitor size={17} /><span className="tb-label">{t("virtual.title")}</span><IconChevron size={14} />
+              </button>
+              {menu === "virtualDisplay" && (
+                <Dropdown onClose={closeMenu}>
+                  <VirtualDisplayPanel s={s} status={s.virtualDisplay} key={JSON.stringify(s.virtualDisplay.settings)} />
+                </Dropdown>
+              )}
+            </div>
+          )}
+          {s.extension && (
+            <div className="menu-anchor">
+              <button className="tb-btn" title={t("connect.extension")} aria-expanded={menu === "display"}
+                disabled={!live || s.extensionState !== "on"}
+                onClick={() => toggleMenu("display")}>
+                <IconExtension size={16} /><span>{t("connect.extension")} · {s.extension.width}×{s.extension.height}</span>
+                <IconChevron size={14} />
+              </button>
+              {menu === "display" && (
+                <Dropdown onClose={closeMenu} className="display-menu">
+                  {s.extensionPositionSupported && (
+                    <ExtensionPositionPicker value={s.extension.position}
+                      disabled={!live || s.extensionState !== "on" || s.extensionShared}
+                      onChange={(position) => s.setExtensionPosition(position)} />
+                  )}
+                  {s.extensionRotatable && ORIENTATIONS.map((mode) => (
+                    <button key={mode} className={`dd-item ${s.extensionOrientation === mode ? "active" : ""}`}
+                      aria-pressed={s.extensionOrientation === mode}
+                      onClick={() => { s.setExtensionOrientation(mode); closeMenu(); }}>
+                      {t(`extension.${mode}`)}
+                    </button>
+                  ))}
+                  {(s.extensionShared || !s.extensionPositionSupported) && (
+                    <div className="dd-foot muted small">{t(s.extensionShared ? "extension.shared" : "extension.update")}</div>
+                  )}
+                  <div className="dd-foot muted small">{t("extension.on")}</div>
+                </Dropdown>
+              )}
+            </div>
+          )}
           {!s.extension && s.displays.length > 1 && (
             <div className="menu-anchor">
               <button className="tb-btn" aria-expanded={menu === "display"} onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>
@@ -412,12 +503,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
 
           <div className="menu-anchor">
-            <button className="tb-btn" aria-expanded={menu === "quality"} onClick={() => toggleMenu("quality")}>
+            <button className="tb-btn" title={t("quality.title")} aria-label={t("session.quality")}
+              aria-expanded={menu === "quality"} onClick={() => toggleMenu("quality")}>
               <IconSliders size={17} />
-              <span>{t("session.quality")}</span>
+              <span className="tb-label">{t("session.quality")}</span>
             </button>
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
+          <AnnotationToggle s={s} screen={s.screen} />
 
           {s.mode === "desktop" && <div className="menu-anchor">
             <button className="tb-btn icon" aria-expanded={menu === "keys"} title={t("session.shortcuts")}
@@ -612,6 +705,22 @@ export function SessionView({ s }: { s: RemoteSession }) {
               </Dropdown>
             )}
           </div>}
+          {live && (canSendCamera || canOutputScreen) && (
+            <div className="menu-anchor">
+              <button type="button" className={`tb-btn icon ${videoOn ? "on" : ""}`}
+                aria-expanded={menu === "camera"} aria-label={videoLabel} title={videoLabel}
+                onClick={() => toggleMenu("camera")}>
+                <IconCamera size={17} />
+                {videoProblem ? <span className="tb-dot warn" /> : videoOn && <span className="tb-dot" />}
+              </button>
+              {menu === "camera" && (
+                <Dropdown onClose={closeMenu} className="audio-menu">
+                  {canSendCamera && <CameraSwitch s={s} output={false} />}
+                  {canOutputScreen && <CameraSwitch s={s} output />}
+                </Dropdown>
+              )}
+            </div>
+          )}
           {s.micState !== null && s.micState !== "unsupported" && (
             // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
             <div className="menu-anchor">
@@ -745,7 +854,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
           {(!s.application || (s.appWindow && !detachedApp)) && <div className="menu-anchor">
             <button
-              className={`tb-btn icon ${s.scaleMode === "native" ? "on" : ""}`} aria-expanded={menu === "scale"}
+              className={`tb-btn icon ${s.scaleMode !== "fit" ? "on" : ""}`} aria-expanded={menu === "scale"}
               title={t("scale.title")}
               aria-label={t("scale.title")}
               onClick={() => toggleMenu("scale")}
@@ -801,6 +910,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </>
           )
         )}
+        {live && s.annotating && <AnnotationPanel s={s} screen={s.screen} />}
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
         {!live && <SessionOverlay key={s.state} s={s} />}
@@ -842,9 +952,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
   );
 }
 
-/** 鼠标菜单：三种模式（点了马上生效，游戏模式马上锁定指针），画面里有光标时显不显示本机光标，怎么放开鼠标 */
+/** 鼠标菜单：三种模式、本机光标的绘制和显示方式、怎么放开鼠标 */
 function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const localCursor = useStore((st) => st.localCursor);
+  const softwareCursor = useStore((st) => st.softwareCursor);
+  const softwareHint = useId();
   const game = s.mouseMode === "game";
   return (
     <Dropdown onClose={onClose} className="mouse-menu">
@@ -870,6 +982,21 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
         );
       })}
       <div className="dd-sep" />
+      <label className={`dd-item toggle ${game ? "disabled" : ""}`}>
+        <span>
+          {t("mouse.softwareCursor")}
+          <span id={softwareHint} className="muted small block">{t("mouse.softwareCursor.hint")}</span>
+        </span>
+        <input
+          type="checkbox"
+          className="switch"
+          aria-label={t("mouse.softwareCursor")}
+          aria-describedby={softwareHint}
+          checked={softwareCursor}
+          disabled={game}
+          onChange={(e) => store.setSoftwareCursor(e.target.checked)}
+        />
+      </label>
       <label className={`dd-item toggle ${game ? "disabled" : ""}`}>
         <span>
           {t("mouse.localCursor")}
@@ -903,48 +1030,44 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   );
 }
 
-/** 显示方式：适应窗口 / 原始大小 / 本地放大，以及原始大小时的滚屏方式（见 scroll-style.ts） */
+/** 显示方式：两种适应窗口、原始大小、本地缩放，以及原始大小时的滚屏方式（见 scroll-style.ts） */
 function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const scrollStyle = useStore((st) => st.scrollStyle);
-  // 放大时只用滚动条（自动滚动、边缘滚动只用在 1:1）：滚屏方式先不能选，原因写在 title 里
-  const zoomed = s.scaleMode === "native" && s.zoom !== 1;
+  // 按百分比缩放后仍超出窗口时只用滚动条，自动滚动、边缘滚动只用在 1:1。
+  const fixedZoom = s.scaleMode === "native" && s.zoom !== 1;
+  const option = (mode: ScaleMode, zoom = 1) => {
+    const active = s.scaleMode === mode && s.zoom === zoom;
+    return (
+      <button
+        key={`${mode}-${zoom}`}
+        type="button"
+        className={`dd-item ${active ? "active" : ""}`}
+        aria-pressed={active}
+        onClick={() => {
+          s.setScaleMode(mode, zoom);
+          onClose();
+        }}
+      >
+        {zoom === 1 ? t(`scale.${mode}`) : t("scale.zoomPercent", { percent: zoom * 100 })}
+      </button>
+    );
+  };
   return (
     <Dropdown onClose={onClose} className="scale-menu">
-      {SCALE_MODES.map((m) => (
-        <button
-          key={m}
-          className={`dd-item ${s.scaleMode === m && (m === "fit" || s.zoom === 1) ? "active" : ""}`}
-          aria-pressed={s.scaleMode === m && (m === "fit" || s.zoom === 1)}
-          onClick={() => {
-            s.setScaleMode(m);
-            onClose();
-          }}
-        >
-          {t(`scale.${m}`)}
-        </button>
-      ))}
+      {/* 扩展屏本来就不按窗口限制分辨率，两种适应窗口一样。 */}
+      {SCALE_MODES.map((m) => m === "localFit" && s.extension ? null : option(m))}
       <div className="dd-sep" />
-      {ZOOM_LEVELS.map((zoom) => (
-        <button
-          key={zoom}
-          className={`dd-item ${s.scaleMode === "native" && s.zoom === zoom ? "active" : ""}`}
-          aria-pressed={s.scaleMode === "native" && s.zoom === zoom}
-          onClick={() => {
-            s.setScaleMode("native", zoom);
-            onClose();
-          }}
-        >
-          {t("scale.zoomPercent", { percent: zoom * 100 })}
-        </button>
-      ))}
+      <div className="scale-levels">
+        {ZOOM_LEVELS.map((zoom) => option("native", zoom))}
+      </div>
       <div className="dd-sep" />
       <div className="dd-title pop-title">{t("scale.scrollStyle")}</div>
       {SCROLL_STYLES.map((m) => (
         <button
           key={m}
           className={`dd-item ${scrollStyle === m ? "active" : ""}`}
-          disabled={zoomed}
-          title={zoomed ? t("scale.zoomScrollbar") : undefined}
+          disabled={fixedZoom}
+          title={fixedZoom ? t("scale.zoomScrollbar") : undefined}
           onClick={() => {
             store.setScrollStyle(m);
             onClose();
@@ -965,6 +1088,35 @@ function audioHint(s: RemoteSession): string {
 }
 
 /** 麦克风打开了、但声音没发过去（本机采集不了，或者对方现在接不了） */
+function CameraSwitch({ s, output }: { s: RemoteSession; output: boolean }) {
+  const id = useId();
+  const state = output ? s.screenState : s.cameraState;
+  const on = output ? s.screenEnabled : s.cameraEnabled;
+  const hint = () => {
+    if (!output && s.cameraError) return t(`camera.local.${s.cameraError}` as const);
+    switch (state) {
+      case "ready": return t(output ? "camera.screenReady" : "camera.ready");
+      case "streaming": return t(output ? "camera.screenLive" : "camera.live");
+      case "noDriver": return t(output ? "camera.driverHere" : "camera.driverThere");
+      case "noPermission": return t(output ? "camera.permissionHere" : "camera.permissionThere");
+      case "busy": return t("camera.busy");
+      case "failed": return t("camera.failed");
+      default: return t(on ? "camera.starting" : output ? "camera.screenHint" : "camera.hint");
+    }
+  };
+  return (
+    <label className="dd-item toggle" htmlFor={id}>
+      <span>
+        <span id={`${id}-label`}>{t(output ? "camera.screen" : "camera.send")}</span>
+        <span id={`${id}-hint`} className="muted small block" aria-live="polite">{hint()}</span>
+      </span>
+      <input id={id} type="checkbox" className="switch" checked={on}
+        aria-labelledby={`${id}-label`} aria-describedby={`${id}-hint`}
+        onChange={(e) => output ? s.setScreenEnabled(e.target.checked) : s.setCameraEnabled(e.target.checked)} />
+    </label>
+  );
+}
+
 function micProblem(s: RemoteSession): boolean {
   return s.micError !== null || (s.micEnabled && s.micState !== "ready");
 }
@@ -1033,6 +1185,7 @@ function privacyHint(s: RemoteSession): string {
     case "failed":
       return t("privacy.failed", { detail: s.privacyDetail ?? "—" });
     default:
+      if (s.privacyWarning) return t("privacy.notStarted");
       return t(mac ? "privacy.offMac" : "privacy.off");
   }
 }
