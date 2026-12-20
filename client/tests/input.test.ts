@@ -5,16 +5,26 @@ import { ApplicationWindow } from "../src/lib/application-window.ts";
 
 /** 记下注册的事件处理函数，测试里直接调用 */
 function fakeCanvas() {
-  const handlers = new Map<string, (e: any) => void>();
+  const handlers = new Map<string, Set<(e: any) => void>>();
   const locks: any[] = [];
   const canvas: any = {
-    addEventListener(name: string, fn: (e: any) => void) { handlers.set(name, fn); },
+    addEventListener(name: string, fn: (e: any) => void, opts?: AddEventListenerOptions) {
+      // 输入法和 Windows 快捷键会同时监听 focus，按注册顺序执行。
+      if (opts?.signal?.aborted) return;
+      const listeners = handlers.get(name) ?? new Set<(e: any) => void>();
+      handlers.set(name, listeners);
+      listeners.add(fn);
+      opts?.signal?.addEventListener("abort", () => listeners.delete(fn), { once: true });
+    },
     focus() {},
     setPointerCapture() {},
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
     requestPointerLock(options?: any) { locks.push(options); return Promise.resolve(); },
   };
-  const fire = (name: string, e: any) => handlers.get(name)!({ preventDefault() {}, stopPropagation() {}, ...e });
+  const fire = (name: string, e: any) => {
+    const event = { preventDefault() {}, stopPropagation() {}, ...e };
+    for (const listener of handlers.get(name)!) listener(event);
+  };
   return { canvas, fire, locks };
 }
 
