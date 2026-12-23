@@ -8,14 +8,14 @@
 
 ## What’s different in this fork?
 
-This fork builds on [sqlpxc/airhand v0.5.4](https://github.com/sqlpxc/airhand/tree/v0.5.4) and focuses on controlling Windows from a Mac and vice versa.
+This fork builds on [sqlpxc/airhand v0.5.7](https://github.com/sqlpxc/airhand/tree/v0.5.7) and focuses on controlling Windows from a Mac and vice versa.
 
 - **Keyboard and mouse** — Remap modifier keys in either direction. System shortcuts follow the pointer and session focus, so moving the pointer out of the remote display returns shortcuts to your computer. Adjust wheel speed, reverse scrolling or enable smooth scrolling.
 - **Multiple displays** — Alongside the original tiled layout, **Stage Manager** lets you drag windows onto sidebar thumbnails to move them between displays. **Focus Expand** enlarges a display when you hover over its thumbnail.
 - **File clipboard** — Copy files on Windows and paste them in Finder with ⌘V, even when copying the same path again. Successful transfers finish silently on the Mac.
 - **Privacy and stability** — The desktop client remembers the privacy setting for each remote device. Windows hosts activate hardware encoders one at a time to reduce the risk of Intel driver conflicts.
 
-Desktop builds check [this fork’s releases](https://github.com/AssassinJY/airhand/releases) by default. See [VERSIONING.md](VERSIONING.md) for the `0.5.4-sun.N` change history (in Chinese).
+Desktop builds check [this fork’s releases](https://github.com/AssassinJY/airhand/releases) by default. See [VERSIONING.md](VERSIONING.md) for the `0.5.7-sun.N` change history (in Chinese).
 
 ---
 
@@ -32,6 +32,7 @@ Every stage from capture to display is built for low latency:
 
 - **Hardware encoding and decoding**: the host encodes on the GPU (Windows Media Foundation NVENC / Quick Sync / AMF, macOS VideoToolbox, Linux GStreamer VA-API / NVENC, Android MediaCodec) in low-latency mode without B-frames; the controller decodes on the GPU (WebCodecs / MediaCodec). Measured with a 4K screen streamed at 1080p, hardware AV1 encoding takes about 7 ms per frame (RTX graphics card)
 - **The best format**: AV1 > HEVC > H.264, automatically picking the most efficient format both sides support; scaling and color conversion use SIMD, and all buffers are reused
+- **[RIV Hybrid](https://github.com/sqlpxc/riv)**: select RIV in the desktop or web console for a Windows or Linux host. It favors lossless desktop updates and can encode a moving window separately in AV1, HEVC or H.264, keeping nearby text sharp
 - **No lag build-up**: the host limits the bytes in flight (≈ bitrate × (RTT + 50 ms)) and skips to the latest frame on a slow network; the bitrate follows the measured queueing delay and bandwidth on every acknowledgement, backing off within a few hundred milliseconds and recovering gradually
 - **Direct path**: bidirectional hole punching and IPv4 / IPv6 mapping discovery. Choose Automatic, Prefer direct or Relay only. Click Direct / Relayed for path latency and selection details. If the direct path drops, the relay takes over
 - **QUIC + BBR**: BBR congestion control is steadier than Cubic on lossy networks such as Wi-Fi or long-distance links; control messages, audio and video are queued separately, so mouse input and pings never wait behind a large frame; the relay only forwards bytes and never parses the video

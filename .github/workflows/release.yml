@@ -1,14 +1,17 @@
-# 发布 fork 标签 v0.5.4-sun.N，各端使用同一产品版本。
-# Android versionCode = 50499 + N。
+# 发布 fork 标签 v0.5.7-sun.N，各端使用同一产品版本。
+# Android versionCode = 50799 + N。
 #
 # 自动更新：客户端从 AIRHAND_UPDATE_REPO 指定的仓库检查 Releases。正式版通道读取正式版本，预发布通道也读取 Pre-release。
-# 客户端按下面的文件名找本平台的安装包，用 GitHub 记下的 SHA-256（没有时用 SHA256SUMS.txt）校验，
+# 配置更新公钥后只按签名清单校验。未配置时只直连 GitHub，用其摘要或 SHA256SUMS.txt 校验。
 # 所以改文件名时要一起改客户端（client/src-tauri/src/update/、android/.../core/Update.kt）。
 # Android 的自动更新要求每次用同一个密钥签名（配置下面的 ANDROID_KEYSTORE_*），否则系统装不上。
 #
 # 仓库 Settings → Secrets and variables → Actions 中可选配置：
 #   Variables：AIRHAND_SERVER 和 AIRHAND_SERVER_FP 成对配置，用于预置中转地址和证书指纹。
 #              两项留空时，用户在客户端设置中填写中转地址。
+#   更新加速（两项一起配置，见 docs/building.zh-CN.md；不配置只支持直连）：
+#   Variable: AIRHAND_UPDATE_PUBLIC_KEY    P-256 公钥（SPKI，Base64）
+#   Secret:   AIRHAND_UPDATE_PRIVATE_KEY   对应的私钥（PEM，只给 Publish 的签名步骤）
 #   Secrets（可选，Android 发布签名；不配置时用一次性的调试密钥签名，装不上覆盖旧版本）：
 #                      ANDROID_KEYSTORE_BASE64    keystore 文件的 base64（base64 -w0 release.jks）
 #                      ANDROID_KEYSTORE_PASSWORD  keystore 密码
@@ -21,6 +24,7 @@
 #   Airhand_V_macos-x64.dmg              macOS Intel
 #   Airhand_V_android.apk                Android（arm64-v8a / armeabi-v7a / x86_64）
 #   SHA256SUMS.txt
+#   Airhand-update.json                 更新清单和签名（配置了更新密钥时）
 #
 name: Client builds and releases
 
@@ -28,7 +32,7 @@ on:
   workflow_dispatch: {} # 仅验证签名，不发布
   push:
     tags:
-      - "v0.5.4-sun.*"
+      - "v0.5.7-sun.*"
   release:
     types: [published, released]
 
@@ -44,6 +48,7 @@ env:
   AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
   # 自动更新从这个仓库的 Releases 取新版本（见文件开头）
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
+  AIRHAND_UPDATE_PUBLIC_KEY: ${{ vars.AIRHAND_UPDATE_PUBLIC_KEY }}
   CARGO_TERM_COLOR: always
   # macOS 26 标准 Intel 镜像上的 Xcode，固定版本以便复现发布构建。
   XCODE_VERSION: "26.6"
@@ -55,7 +60,7 @@ defaults:
 
 jobs:
   prepare:
-    if: github.event_name == 'push' || startsWith(github.event.release.tag_name, 'v0.5.4-sun.')
+    if: github.event_name == 'push' || startsWith(github.event.release.tag_name, 'v0.5.7-sun.')
     name: Prepare
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -63,14 +68,21 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       complete: ${{ steps.release.outputs.complete }}
     steps:
+      - uses: actions/checkout@v6
+
+      - name: Check update public key
+        run: |
+          node .github/scripts/sign-update.mjs check
+          node --test .github/scripts/sign-update.test.mjs
+
       - name: Validate release tag and relay settings
         id: meta
         env:
           AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
         run: |
           tag="$TAG"
-          if [[ ! "$tag" =~ ^v0\.5\.4-sun\.[1-9][0-9]*$ ]]; then
-            echo "::error::Expected v0.5.4-sun.N"
+          if [[ ! "$tag" =~ ^v0\.5\.7-sun\.[1-9][0-9]*$ ]]; then
+            echo "::error::Expected v0.5.7-sun.N"
             exit 1
           fi
 
@@ -100,6 +112,15 @@ jobs:
               exit 0
             fi
           done
+          if [[ -n "$AIRHAND_UPDATE_PUBLIC_KEY" ]]; then
+            # 正式发布时，原预发布版的签名清单也需要更新。
+            if ! grep -Fxq Airhand-update.json <<< "$assets" ||
+               ! gh release download "$TAG" --pattern Airhand-update.json --output - |
+                 jq -e '.payload | fromjson | .prerelease == ${{ github.event.release.prerelease }}' > /dev/null; then
+              echo "complete=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           echo "complete=true" >> "$GITHUB_OUTPUT"
 
   # ───────────── 桌面客户端 ─────────────
@@ -367,11 +388,21 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@v8
         with:
           pattern: '{windows-x64,macos,android}'
           path: dist
           merge-multiple: true
+
+      - name: Sign desktop and Android update manifest
+        env:
+          AIRHAND_UPDATE_PRERELEASE: ${{ github.event.release.prerelease || false }}
+          AIRHAND_UPDATE_PRIVATE_KEY: ${{ secrets.AIRHAND_UPDATE_PRIVATE_KEY }}
+        run: node .github/scripts/sign-update.mjs sign dist
 
       - name: Checksums
         working-directory: dist
@@ -381,6 +412,7 @@ jobs:
           for file in "${files[@]}"; do
             test -s "$file" || { echo "::error::Missing or empty artifact: $file"; exit 1; }
           done
+          if [[ -n "$AIRHAND_UPDATE_PUBLIC_KEY" ]]; then files+=(Airhand-update.json); fi
           sha256sum "${files[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
