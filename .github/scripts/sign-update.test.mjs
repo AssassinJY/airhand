@@ -31,12 +31,12 @@ test("release metadata and every installer are covered by the signature", () => 
   assert.throws(() => manifest(repo, "1.2.3", privateKey, () => Buffer.alloc(0)));
 });
 
-test("sun revisions sign the four fork installers and follow the GitHub release channel", () => {
+test("sun revisions sign the three fork installers and follow the GitHub release channel", () => {
   const version = "0.5.7-sun.22";
   const signed = JSON.parse(manifest(repo, version, privateKey, asset).payload);
   assert.equal(signed.prerelease, false);
   assert.deepEqual(Object.keys(signed.assets), [
-    "windows-x64-setup.exe", "macos-arm64.dmg", "macos-x64.dmg", "android.apk",
+    "windows-x64-setup.exe", "macos-arm64.dmg", "android.apk",
   ].map(name => `Airhand_${version}_${name}`));
   assert.equal(JSON.parse(manifest(repo, version, privateKey, asset, true).payload).prerelease, true);
   assert.throws(() => manifest(repo, "0.5.7-sun.0", privateKey, asset));

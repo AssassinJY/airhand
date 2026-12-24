@@ -24,7 +24,7 @@ unset MACOS_P12_PASSWORD MACOS_P12_BASE64
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
 security list-keychains -d user -s "$keychain"
 mkdir dist
-for arch in arm64 x64; do
+for arch in arm64; do
   file="Airhand_${VERSION}_macos-$arch.dmg"
   dir="$work/$arch"
   app="$dir/Airhand.app"
@@ -35,7 +35,7 @@ for arch in arm64 x64; do
   hdiutil detach "$mount"
   ln -s /Applications "$dir/Applications"
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
-  lipo "$app/Contents/MacOS/airhand" -verify_arch "${arch/x64/x86_64}"
+  lipo "$app/Contents/MacOS/airhand" -verify_arch arm64
   codesign -d --entitlements - "$app" > "$work/before"
   codesign --force --keychain "$keychain" --sign "$identity" --timestamp=none \
     --options runtime --preserve-metadata=entitlements "$app"

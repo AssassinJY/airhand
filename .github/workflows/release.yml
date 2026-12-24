@@ -12,7 +12,7 @@
 #   更新加速（两项一起配置，见 docs/building.zh-CN.md；不配置只支持直连）：
 #   Variable: AIRHAND_UPDATE_PUBLIC_KEY    P-256 公钥（SPKI，Base64）
 #   Secret:   AIRHAND_UPDATE_PRIVATE_KEY   对应的私钥（PEM，只给 Publish 的签名步骤）
-#   Secrets（可选，Android 发布签名；不配置时用一次性的调试密钥签名，装不上覆盖旧版本）：
+#   Secrets（必需，Android 发布签名；缺少任一项时发布失败）：
 #                      ANDROID_KEYSTORE_BASE64    keystore 文件的 base64（base64 -w0 release.jks）
 #                      ANDROID_KEYSTORE_PASSWORD  keystore 密码
 #                      ANDROID_KEY_ALIAS          密钥别名
@@ -21,7 +21,6 @@
 # 发布的文件（V = 版本号，如 0.4.0-rc.1）：
 #   Airhand_V_windows-x64-setup.exe      Windows 安装包（NSIS）
 #   Airhand_V_macos-arm64.dmg            macOS Apple 芯片
-#   Airhand_V_macos-x64.dmg              macOS Intel
 #   Airhand_V_android.apk                Android（arm64-v8a / armeabi-v7a / x86_64）
 #   SHA256SUMS.txt
 #   Airhand-update.json                 更新清单和签名（配置了更新密钥时）
@@ -50,7 +49,7 @@ env:
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
   AIRHAND_UPDATE_PUBLIC_KEY: ${{ vars.AIRHAND_UPDATE_PUBLIC_KEY }}
   CARGO_TERM_COLOR: always
-  # macOS 26 标准 Intel 镜像上的 Xcode，固定版本以便复现发布构建。
+  # macOS 26 镜像上的 Xcode，固定版本以便复现发布构建。
   XCODE_VERSION: "26.6"
   TAG: ${{ github.event.release.tag_name || github.ref_name }}
 
@@ -106,7 +105,7 @@ jobs:
         run: |
           assets="$(gh release view "$TAG" --json assets --jq '.assets[] | select(.state == "uploaded" and .size > 0) | .name')"
           for file in "Airhand_${VERSION}_windows-x64-setup.exe" "Airhand_${VERSION}_macos-arm64.dmg" \
-                      "Airhand_${VERSION}_macos-x64.dmg" "Airhand_${VERSION}_android.apk" SHA256SUMS.txt; do
+                      "Airhand_${VERSION}_android.apk" SHA256SUMS.txt; do
             if ! grep -Fxq "$file" <<< "$assets"; then
               echo "complete=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -178,11 +177,10 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    name: macOS arm64 and x64
+    name: macOS arm64
     needs: prepare
     if: needs.prepare.outputs.complete != 'true'
-    # 两种架构共用一个 runner，避免第二个 macOS 作业分配不到机器而阻塞发布。
-    # Apple 芯片 runner 容量不足时，使用 Intel 镜像交叉编译 arm64。
+    # 使用 macOS runner 交叉编译 Apple Silicon 版本。
     runs-on: macos-26-intel
     timeout-minutes: 120
     env:
@@ -208,24 +206,22 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
       # CI=true 时 Tauri 打 dmg 跳过 Finder 排版（CI 里没有图形会话）
-      - name: Build both architectures
+      - name: Build arm64
         working-directory: client
         run: |
           npm ci --no-audit --no-fund
           npx tauri build --target aarch64-apple-darwin -- --locked
-          npx tauri build --target x86_64-apple-darwin -- --locked
 
       - name: Collect
         run: |
           mkdir -p dist
           cp client/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-arm64.dmg"
-          cp client/src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-x64.dmg"
           ls -l dist
 
       - uses: actions/upload-artifact@v7
@@ -265,7 +261,6 @@ jobs:
           cd input
           shasum -a 256 -c <<'SUMS'
           62e84d98baaf24451b24f4a11562ab94bfefee669b66d78e30d6084c313bbf99  Airhand_0.4.4-sun.19_macos-arm64.dmg
-          e47d2c24fc393e622bf6305517b2c9c9c1d99cc7f4b835935cc61ebc97dc92fc  Airhand_0.4.4-sun.19_macos-x64.dmg
           SUMS
       - name: Sign with the fixed local identity and verify packaged apps
         env:
@@ -343,13 +338,22 @@ jobs:
       - name: Signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "AIRHAND_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-          else
-            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 is not set: the APK is signed with a throwaway debug key and can't be installed over earlier releases"
+          missing=()
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS; do
+            if [ -z "${!name}" ]; then missing+=("$name"); fi
+          done
+          if ((${#missing[@]})); then
+            echo "::error::Missing required Android signing secrets: ${missing[*]}"
+            exit 1
           fi
+          if ! printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks" || [ ! -s "$RUNNER_TEMP/release.jks" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not a valid non-empty keystore"
+            exit 1
+          fi
+          echo "AIRHAND_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
       - name: Build
         working-directory: android
@@ -408,7 +412,7 @@ jobs:
         working-directory: dist
         run: |
           files=("Airhand_${VERSION}_windows-x64-setup.exe" "Airhand_${VERSION}_macos-arm64.dmg"
-                 "Airhand_${VERSION}_macos-x64.dmg" "Airhand_${VERSION}_android.apk")
+                 "Airhand_${VERSION}_android.apk")
           for file in "${files[@]}"; do
             test -s "$file" || { echo "::error::Missing or empty artifact: $file"; exit 1; }
           done
@@ -428,7 +432,6 @@ jobs:
           |---|---|
           | Windows 10 / 11 (x64) | $(link "Airhand_${v}_windows-x64-setup.exe") |
           | macOS 13+ (Apple silicon) | $(link "Airhand_${v}_macos-arm64.dmg") |
-          | macOS 13+ (Intel) | $(link "Airhand_${v}_macos-x64.dmg") |
           | Android 7+ (phones, tablets, Android TV / Google TV) | $(link "Airhand_${v}_android.apk") |
 
           - **macOS**: self-signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`

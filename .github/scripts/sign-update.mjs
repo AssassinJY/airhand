@@ -22,8 +22,10 @@ export function manifest(repo, version, privateKey, readAsset, prerelease = fals
     throw new Error("Invalid update repository or version");
   }
   const assets = {};
-  // Fork releases ship only Windows, both macOS architectures and Android.
-  const targets = version.includes("-sun.") ? platforms.filter(p => !p.startsWith("linux-")) : platforms;
+  // Fork releases ship Windows, macOS arm64, and Android.
+  const targets = version.includes("-sun.")
+    ? platforms.filter(p => !p.startsWith("linux-") && p !== "macos-x64.dmg")
+    : platforms;
   for (const platform of targets) {
     const name = `Airhand_${version}_${platform}`;
     const file = readAsset(name);
