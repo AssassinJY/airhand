@@ -141,6 +141,35 @@ impl HwEncoderPref {
     }
 }
 
+/// 同时显示所有显示器时的布局方式（`multi_display_layout`）：平铺拼接（默认）/ 幕前调度 / 焦点放大。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MultiDisplayLayout {
+    #[default]
+    Tiled,
+    Stage,
+    Focus,
+}
+
+impl MultiDisplayLayout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tiled => "tiled",
+            Self::Stage => "stage",
+            Self::Focus => "focus",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "tiled" => Some(Self::Tiled),
+            "stage" => Some(Self::Stage),
+            "focus" => Some(Self::Focus),
+            _ => None,
+        }
+    }
+}
+
 /// 防窥策略。保留旧版的权限开关：即使同时写了自动开启，禁止也优先。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,6 +209,8 @@ pub struct Settings {
     pub software_cursor: bool,
     /// 新会话是否在控制端播放远程声音，与被控端扬声器静音无关。
     pub play_remote_sound: bool,
+    /// 同时显示所有显示器时的布局方式（`multi_display_layout`）：平铺拼接（默认）/ 幕前调度 / 焦点放大。
+    pub multi_display_layout: MultiDisplayLayout,
     /// Windows 被控端是否接入虚拟 USB 键鼠。关闭时只用 SendInput，不影响手柄和麦克风。
     #[cfg(windows)]
     pub usb_keyboard_mouse: bool,
@@ -241,6 +272,7 @@ impl Default for Settings {
             theme: crate::theme::Theme::default(),
             software_cursor: false,
             play_remote_sound: true,
+            multi_display_layout: MultiDisplayLayout::Tiled,
             #[cfg(windows)]
             usb_keyboard_mouse: true,
             privacy_policy: PrivacyPolicy::Manual,
@@ -452,6 +484,15 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(on) = doc.get("play_remote_sound").and_then(Item::as_bool) {
         s.play_remote_sound = on;
+    }
+    if let Some(v) = doc.get("multi_display_layout").and_then(Item::as_str) {
+        match MultiDisplayLayout::parse(v) {
+            Some(layout) => s.multi_display_layout = layout,
+            None => {
+                warn!("config.toml: unknown multi_display_layout {v:?}, using tiled");
+                s.multi_display_layout = MultiDisplayLayout::Tiled;
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     {
@@ -953,6 +994,13 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("play_remote_sound").and_then(Item::as_bool) {
         put_play_remote_sound(&mut doc, on);
     }
+    if let Some(layout) = old
+        .get("multi_display_layout")
+        .and_then(Item::as_str)
+        .and_then(MultiDisplayLayout::parse)
+    {
+        put_multi_display_layout(&mut doc, layout);
+    }
     #[cfg(windows)]
     if let Some(on) = old.get("usb_keyboard_mouse").and_then(Item::as_bool) {
         put_usb_keyboard_mouse(&mut doc, on);
@@ -1371,6 +1419,27 @@ fn put_play_remote_sound(doc: &mut DocumentMut, on: bool) {
             "# Play remote sound when connecting (on by default)\n"
         )
     });
+}
+
+pub fn save_multi_display_layout(layout: MultiDisplayLayout) -> Result<()> {
+    edit(|doc| {
+        put_multi_display_layout(doc, layout);
+        Ok(())
+    })
+}
+
+fn put_multi_display_layout(doc: &mut DocumentMut, layout: MultiDisplayLayout) {
+    put_setting(
+        doc,
+        "multi_display_layout",
+        toml_edit::value(layout.as_str()),
+        || {
+            tr!(
+                "# 同时显示所有显示器时的布局方式：\"tiled\"（平铺拼接，默认）、\"stage\"（幕前调度）或 \"focus\"（焦点放大）\n",
+                "# Layout when showing all displays: \"tiled\" (default), \"stage\" or \"focus\"\n"
+            )
+        },
+    );
 }
 
 #[cfg(windows)]
@@ -2699,6 +2768,44 @@ mod tests {
         assert!(!parse(&again.to_string()).unwrap().play_remote_sound);
         put_play_remote_sound(&mut again, true);
         assert!(parse(&again.to_string()).unwrap().play_remote_sound);
+    }
+
+    #[test]
+    fn multi_display_layout_defaults_tiled_and_survives_regeneration() {
+        let mut doc = regenerate(None).unwrap();
+        assert_eq!(
+            parse(&doc.to_string()).unwrap().multi_display_layout,
+            MultiDisplayLayout::Tiled
+        );
+        assert_eq!(
+            parse("multi_display_layout = \"unknown\"")
+                .unwrap()
+                .multi_display_layout,
+            MultiDisplayLayout::Tiled
+        );
+        assert_eq!(
+            parse("multi_display_layout = \" Stage \"")
+                .unwrap()
+                .multi_display_layout,
+            MultiDisplayLayout::Stage
+        );
+        put_multi_display_layout(&mut doc, MultiDisplayLayout::Stage);
+        let mut again = regenerate(Some(&doc.to_string())).unwrap();
+        assert_eq!(
+            parse(&again.to_string()).unwrap().multi_display_layout,
+            MultiDisplayLayout::Stage
+        );
+        put_multi_display_layout(&mut again, MultiDisplayLayout::Focus);
+        let mut third = regenerate(Some(&again.to_string())).unwrap();
+        assert_eq!(
+            parse(&third.to_string()).unwrap().multi_display_layout,
+            MultiDisplayLayout::Focus
+        );
+        put_multi_display_layout(&mut third, MultiDisplayLayout::Tiled);
+        assert_eq!(
+            parse(&third.to_string()).unwrap().multi_display_layout,
+            MultiDisplayLayout::Tiled
+        );
     }
 
     /// 主窗口的外观：默认深色；选过的写在设置里、再选只改值；文件被删掉重新生成时接着用；写错了就跟随系统

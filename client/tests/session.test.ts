@@ -1083,6 +1083,37 @@ test("软件光标默认关闭，浏览器和桌面版分别保存，切换立�
   assert.equal(loadStore(prefs).get().softwareCursor, false);
 });
 
+test("多屏布局默认平铺拼接，浏览器和桌面版分别保存，切换立即重排所有桌面会话", () => {
+  const prefs = new Map<string, string>();
+  const web = loadStore(prefs);
+  assert.equal(web.get().multiDisplayLayout, "tiled");
+  const refreshed: [number, boolean][] = [];
+  for (const id of [1, 2]) {
+    web.add({ id, kind: "desktop", setVisible() {}, setForeground() {}, refreshLayout(force: boolean) { refreshed.push([id, force]); } });
+  }
+  web.setMultiDisplayLayout("stage");
+  web.setMultiDisplayLayout("stage");
+  assert.deepEqual(refreshed, [[1, true], [2, true]]);
+  assert.equal(loadStore(prefs).get().multiDisplayLayout, "stage");
+  const saved: string[] = [];
+  const desktop = loadStore(prefs, {
+    __AIRHAND_MULTI_DISPLAY_LAYOUT__: "focus",
+    api: { async saveMultiDisplayLayout(layout: string) { saved.push(layout); } },
+  });
+  assert.equal(desktop.get().multiDisplayLayout, "focus", "桌面版优先读取配置而不是 localStorage");
+  desktop.setMultiDisplayLayout("stage");
+  desktop.setMultiDisplayLayout("tiled");
+  assert.deepEqual(saved, ["stage", "tiled"]);
+  assert.equal(loadStore(prefs).get().multiDisplayLayout, "stage");
+  assert.equal(
+    loadStore(prefs, { __AIRHAND_MULTI_DISPLAY_LAYOUT__: "invalid" }).get().multiDisplayLayout,
+    "tiled",
+    "桌面版注入未知值时回退到 tiled 而不是读取 localStorage",
+  );
+  web.setMultiDisplayLayout("tiled");
+  assert.equal(loadStore(prefs).get().multiDisplayLayout, "tiled");
+});
+
 test("不能操作时不占用本机快捷键", () => {
   const h = sessionHarness();
   const s = h.create("desktop");
