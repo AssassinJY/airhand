@@ -38,6 +38,7 @@ use tracing::{error, info, warn};
 
 mod credentials;
 mod lan;
+pub(crate) mod legacy;
 mod relays;
 mod secret;
 mod trust;
@@ -504,6 +505,10 @@ pub fn ensure_file() -> Result<()> {
     };
     let mut last = writable()?;
     let _guard = location::lock(&path)?;
+    #[cfg(all(unix, not(test)))]
+    if last.is_none() && path == airhand_paths::user_host_dir()?.join(FILE_NAME) {
+        legacy::migrate_user(&path, &airhand_paths::legacy_user_config()?)?;
+    }
     match location::text_at(&path)? {
         Some(text) => {
             checked_document(&text)?;
