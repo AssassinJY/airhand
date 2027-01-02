@@ -40,6 +40,8 @@
 - `0.6.0-sun.25` 补齐候选版的覆盖升级，macOS 沿用旧版应用标识和固定证书，桌面导入可识别的旧版主机与控制端凭据。恢复滚轮调速、Windows 控制 Mac 时的反向和平滑滚动，以及多屏缩略图的跨屏拖放。旧 WebView 的滚轮设置需在原生端重新设定。Android 发布流程核对 APK 签名，已用临时调试密钥签名的历史 APK 仍需原签名密钥才能直接覆盖。
 - 2027-01-02，kit 已升级至官方 `0.6.0`，原数据库的 4 条绑定、证书和密钥保留。隔离中转上的同代客户端各通过 3 轮双路数据传输，kit 主机侧经实际 UDP 发布端口完成旧、新版本的固定证书握手。Mac 到 kit 的私网 UDP 路径仍待恢复。
 
-`sun.25` 候选验收已产出 Windows x64 安装包和签名的 macOS arm64 DMG，两包已校验 SHA-256。旧版 Mac 更新器完成了旧应用副本的隔离替换。Windows 的 DPAPI 配置迁移、普通桌面用户更新器测试和 NSIS 模拟安装通过。线上应用内更新、Windows 服务账户实际迁移和跨平台图形重连仍待验收。Android 的 Kotlin 测试与调试构建已过，发行 APK 需恢复对应已安装版本的签名密钥。[候选构建](https://github.com/AssassinJY/airhand/actions/runs/53296064618) [移动端检查](https://github.com/AssassinJY/airhand/actions/runs/53296619536)
+`sun.25` 的 Windows x64、macOS arm64 和 Android 候选包均由 GitHub Actions 构建。macOS 与 Android 签名验证通过，三个安装包经 SHA-256 校验后已存入发布草稿。macOS 的签名步骤可通过 `sign-macos` 复用已编译的 arm64 DMG。旧版 Mac 更新器完成了旧应用副本的隔离替换。Windows 的 DPAPI 配置迁移、普通桌面用户更新器测试和 NSIS 模拟安装通过。线上应用内更新、Windows 服务账户实际迁移和跨平台图形重连仍待验收。[候选构建](https://github.com/AssassinJY/airhand/actions/runs/53296064618) · [macOS 签名](https://github.com/AssassinJY/airhand/actions/runs/53301505245)
+
+Android 从 `sun.25` 建立长期签名，发布流程比较 APK 签名与仓库配置的证书指纹。使用历史临时签名 APK 的设备需在备份后完成一次性迁移。首次安装长期签名包及后续实际覆盖安装仍待设备验收。
 
 用 `node .github/scripts/set-version.mjs 0.6.0-sun.N` 同步清单和锁文件。推送 `v0.6.0-sun.N` 会构建 Windows x64、macOS arm64 和 Android 安装包，齐备后上传到 GitHub Release 草稿。手动运行默认只上传 Actions 构建产物。迁移验收后，在对应标签上选择 `publish-stable` 才会公开正式版。
