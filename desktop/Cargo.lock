@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-clipboard"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "airhand-link",
  "airhand-paths",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-desktop"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "airhand-clipboard",
  "airhand-host",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-host"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "airhand-clipboard",
  "airhand-dock",
@@ -390,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-link"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-paths"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-player"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-profile"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "airhand-link",
  "airhand-paths",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-proto"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "minicbor",
  "serde",
@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-terminal"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "alacritty_terminal",
  "serde",
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-updater"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "airhand-paths",
  "base64 0.23.1",

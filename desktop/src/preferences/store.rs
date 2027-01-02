@@ -187,6 +187,11 @@ pub(crate) fn import_legacy(
             Some("system" | "auto") => Theme::System,
             _ => Theme::Dark, // 0.5 default
         };
+        settings.multi_display_layout = match prefs.multi_display_layout.as_deref() {
+            Some("stage") => MultiDisplayLayout::Stage,
+            Some("focus") => MultiDisplayLayout::Focus,
+            _ => MultiDisplayLayout::Tiled,
+        };
         write_new(&dir.join(SETTINGS), &serde_json::to_vec_pretty(&settings)?)?;
     }
     Ok(())
@@ -275,6 +280,7 @@ mod tests {
         let prefs = Preferences {
             language: Some("zh".to_owned()),
             theme: Some("light".to_owned()),
+            multi_display_layout: Some("stage".to_owned()),
             windows_modifiers: Some(["Alt", "Meta", "Control"]),
             mac_modifiers: [(host.clone(), ["Meta", "Alt", "Control"])].into(),
         };
@@ -288,6 +294,7 @@ mod tests {
         import_legacy(
             &paths,
             Preferences {
+                multi_display_layout: Some("focus".to_owned()),
                 windows_modifiers: Some(["Meta", "Control", "Alt"]),
                 ..Default::default()
             },
@@ -297,6 +304,7 @@ mod tests {
         let saved = load_or_create(&paths).unwrap();
         assert_eq!(saved.appearance.theme, Theme::Light);
         assert_eq!(saved.appearance.language, Lang::Zh);
+        assert_eq!(saved.multi_display_layout, MultiDisplayLayout::Stage);
     }
 
     #[test]

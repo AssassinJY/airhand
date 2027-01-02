@@ -35,6 +35,9 @@
 - `0.5.7-sun.23` 调整 fork 的发包规则，Android 需要长期签名密钥，macOS 只构建 Apple 芯片包。
 - `0.6.0-sun.24` 合并上游 v0.6.0，采用 GPUI 原生桌面端，支持局域网直连、多中转和标签页终端。移植双向修饰键映射、多屏布局保存、按设备防窥、访达粘贴和 Windows 编码器保护。另回移上游终端和键盘输入修复 [#474](https://github.com/sqlpxc/airhand/pull/474)、[#480](https://github.com/sqlpxc/airhand/pull/480)、[#483](https://github.com/sqlpxc/airhand/pull/483) 及 Windows 管理员启动修复 [#466](https://github.com/sqlpxc/airhand/pull/466)。
 
-旧版的滚轮调速、反向和平滑设置，以及幕前调度在缩略图上跨屏拖放的交互仍待移植。桌面配置和配对按 [v0.6.0 升级说明](https://github.com/sqlpxc/airhand/releases/tag/v0.6.0) 处理。Mac 的应用标识已调整为 `app.airhand.desktop`，从旧版切换需手动安装并重新授权。
+`sun.24` 是首轮候选，使用官方原生应用标识，旧版 Mac 需要手动切换。这个版本未公开发布。
+
+- `0.6.0-sun.25` 补齐候选版的覆盖升级，macOS 沿用旧版应用标识和固定证书，桌面导入可识别的旧版主机与控制端凭据。恢复滚轮调速、Windows 控制 Mac 时的反向和平滑滚动，以及多屏缩略图的跨屏拖放。旧 WebView 的滚轮设置需在原生端重新设定。Android 发布流程核对 APK 签名，已用临时调试密钥签名的历史 APK 仍需原签名密钥才能直接覆盖。
+- 2027-01-02，kit 已升级至官方 `0.6.0`，原数据库的 4 条绑定、证书和密钥保留。隔离中转上的同代客户端各通过 3 轮双路数据传输，kit 主机侧经实际 UDP 发布端口完成旧、新版本的固定证书握手。Mac 到 kit 的私网 UDP 路径仍待恢复。
 
 用 `node .github/scripts/set-version.mjs 0.6.0-sun.N` 同步清单和锁文件。推送 `v0.6.0-sun.N` 会构建 Windows x64、macOS arm64 和 Android 安装包，齐备后上传到 GitHub Release 草稿。手动运行默认只上传 Actions 构建产物。迁移验收后，在对应标签上选择 `publish-stable` 才会公开正式版。

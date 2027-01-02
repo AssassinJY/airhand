@@ -17,7 +17,7 @@ members = ["clipboard", "host", "player", "profile", "updater"]
 exclude = ["patches/notify-rust"]
 
 [workspace.package]
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 edition = "2024"
 license = "MIT"
 

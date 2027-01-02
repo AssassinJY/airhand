@@ -195,7 +195,7 @@ jobs:
     name: Sign and verify macOS arm64
     needs: [prepare, build-macos]
     environment: macos-signing
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 15
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -386,7 +386,7 @@ jobs:
 
           - **macOS**. The DMG keeps the fork's application ID and publishing certificate. For a manual installation, the self-signed DMG may require Gatekeeper approval.
           - **Android**. The APK uses the persistent release signing key for in-place upgrades from fork releases signed with that key.
-          - **Compatibility**. Back up settings before upgrading. Older profiles and pairings do not migrate automatically. Update the clients, relay and web console together to the 0.6.0 generation.
+          - **Compatibility**. Back up settings before upgrading. The desktop installers can import the installed fork’s 0.5 configuration when they find the original account and relay. Upgrade both session endpoints and use the matching 0.6 relay and web console.
           - [SHA-256 checksums]($download/SHA256SUMS.txt)
           EOF
 

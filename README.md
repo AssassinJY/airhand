@@ -28,7 +28,7 @@ Join the [Airhand Discord community](https://discord.gg/HJrPpkHB92) to share tip
 > [!IMPORTANT]
 > **Before installing [Airhand 0.6](https://github.com/sqlpxc/airhand/releases), we recommend [backing up your data](docs/storage.md) and [uninstalling the previous version](docs/usage.md#uninstalling).** On Android and iOS, deleting the app also removes your settings, saved devices and control codes.
 >
-> Test the candidate with matching 0.6 clients, relay and web console. The previous generation’s profile and pairings need to be set up again. The Mac app has a new bundle ID and requires fresh system permissions.
+> Back up the previous installation, then test the candidate with matching 0.6 clients, relay and web console. The desktop installers can import an installed fork 0.5 profile for the original user and relay. The macOS fork keeps its prior application ID and signing certificate.
 
 > [!NOTE]
 > [Protocol v10](docs/development.md#protocol-versions) is still in development. Build the relay, clients and web service from the same revision.

@@ -24,6 +24,7 @@ const IDENTITY: Modifiers = ["Control", "Alt", "Meta"];
 pub struct Preferences {
     pub language: Option<String>,
     pub theme: Option<String>,
+    pub multi_display_layout: Option<String>,
     pub windows_modifiers: Option<Modifiers>,
     pub mac_modifiers: BTreeMap<String, Modifiers>,
 }
@@ -123,6 +124,10 @@ fn convert(doc: &DocumentMut) -> Result<Option<(State, Preferences)>> {
             .and_then(Item::as_str)
             .map(str::to_owned),
         theme: doc.get("theme").and_then(Item::as_str).map(str::to_owned),
+        multi_display_layout: doc
+            .get("multi_display_layout")
+            .and_then(Item::as_str)
+            .map(|value| value.trim().to_ascii_lowercase()),
         windows_modifiers: doc
             .get("windows_modifiers")
             .and_then(|v| modifiers(v, IDENTITY)),

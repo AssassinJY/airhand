@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-ios"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "airhand-link",
  "airhand-mobile",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-link"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-mobile"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "airhand-link",
  "airhand-proto",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-proto"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "minicbor",
  "serde",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-terminal"
-version = "0.6.0-sun.24"
+version = "0.6.0-sun.25"
 dependencies = [
  "alacritty_terminal",
  "serde",
