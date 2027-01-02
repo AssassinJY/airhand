@@ -99,6 +99,7 @@ pub struct AppState {
     /// 控制台关闭再打开时沿用上次的控制端偏好。
     software_cursor: AtomicBool,
     play_remote_sound: AtomicBool,
+    multi_display_layout: Mutex<config::MultiDisplayLayout>,
 }
 
 #[cfg(windows)]
@@ -112,6 +113,7 @@ impl AppState {
             ToAgent::SetTheme { .. }
                 | ToAgent::SetSoftwareCursor { .. }
                 | ToAgent::SetPlayRemoteSound { .. }
+                | ToAgent::SetMultiDisplayLayout { .. }
         );
         match &self.services.lock().unwrap().host {
             Some(Hosting::Service(link)) if connected || queued => {
@@ -312,6 +314,10 @@ fn show_console_window(app: &AppHandle) {
     let theme = *state.theme.lock().unwrap();
     let software_cursor = state.software_cursor.load(Ordering::Relaxed);
     let play_remote_sound = state.play_remote_sound.load(Ordering::Relaxed);
+    let multi_display_layout = *state
+        .multi_display_layout
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
@@ -350,9 +356,11 @@ fn show_console_window(app: &AppHandle) {
             .initialization_script(format!(
                 "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; \
                  window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; \
-                 window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound};",
+                 window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound}; \
+                 window.__AIRHAND_MULTI_DISPLAY_LAYOUT__ = {:?};",
                 i18n::current().code(),
-                theme.code()
+                theme.code(),
+                multi_display_layout.as_str()
             ))
             .initialization_script(format!(
                 "window.__AIRHAND_WINDOWS_MODIFIERS__ = {};",
@@ -1048,6 +1056,25 @@ async fn set_play_remote_sound(state: tauri::State<'_, AppState>, on: bool) -> R
         .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
+#[tauri::command]
+async fn set_multi_display_layout(
+    state: tauri::State<'_, AppState>,
+    layout: config::MultiDisplayLayout,
+) -> Result<(), Problem> {
+    *state
+        .multi_display_layout
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = layout;
+    #[cfg(windows)]
+    if state.service_mode {
+        return state.send_to_service(winsvc::ipc::ToAgent::SetMultiDisplayLayout { layout });
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_multi_display_layout(layout))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
 /// 只在打开设置 → 本机时列举显卡，不在主线程或每次刷新被控端状态时做。
 #[tauri::command]
 async fn virtual_display_gpus() -> Result<Vec<String>, Problem> {
@@ -1355,6 +1382,7 @@ pub fn run() {
             theme: Mutex::new(config::settings().theme),
             software_cursor: AtomicBool::new(config::settings().software_cursor),
             play_remote_sound: AtomicBool::new(config::settings().play_remote_sound),
+            multi_display_layout: Mutex::new(config::settings().multi_display_layout),
         })
         .invoke_handler(tauri::generate_handler![
             console_url,
@@ -1365,6 +1393,7 @@ pub fn run() {
             wallpaper::wallpaper_save,
             set_software_cursor,
             set_play_remote_sound,
+            set_multi_display_layout,
             host_state,
             read_terminal,
             virtual_display_gpus,

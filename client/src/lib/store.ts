@@ -187,6 +187,7 @@ export function loadLocalCursor(): boolean {
 const injected = globalThis as {
   __AIRHAND_SOFTWARE_CURSOR__?: boolean;
   __AIRHAND_PLAY_REMOTE_SOUND__?: boolean;
+  __AIRHAND_MULTI_DISPLAY_LAYOUT__?: unknown;
   __AIRHAND_METAL_CODECS__?: unknown;
 };
 function loadToggle(key: string, saved: boolean | undefined, fallback: boolean): boolean {
@@ -209,8 +210,12 @@ export function loadScrollStyle(): ScrollStyle {
   }
 }
 
-/** 同时显示所有显示器时的布局方式（读不到就是平铺拼接） */
+/** 同时显示所有显示器时的布局方式（桌面版优先读配置文件注入值，网页版读浏览器存储，读不到就是平铺拼接） */
 export function loadMultiDisplayLayout(): MultiDisplayLayout {
+  const saved = injected.__AIRHAND_MULTI_DISPLAY_LAYOUT__;
+  if (typeof saved === "string") {
+    return MULTI_DISPLAY_LAYOUTS.find((m) => m === saved) ?? "tiled";
+  }
   try {
     const v = globalThis.localStorage?.getItem(MULTI_DISPLAY_LAYOUT_KEY);
     return MULTI_DISPLAY_LAYOUTS.find((m) => m === v) ?? "tiled";
@@ -467,7 +472,8 @@ export const store = {
   /** 同时显示所有显示器时的布局方式：记下来，所有会话马上按新布局重排 */
   setMultiDisplayLayout: (multiDisplayLayout: MultiDisplayLayout) => {
     if (multiDisplayLayout === state.multiDisplayLayout) return;
-    saveLocal(MULTI_DISPLAY_LAYOUT_KEY, multiDisplayLayout);
+    if (api.saveMultiDisplayLayout) void api.saveMultiDisplayLayout(multiDisplayLayout).catch(console.warn);
+    else saveLocal(MULTI_DISPLAY_LAYOUT_KEY, multiDisplayLayout);
     set({ multiDisplayLayout });
     for (const s of state.sessions.filter(isDesktop)) s.refreshLayout(true);
   },
