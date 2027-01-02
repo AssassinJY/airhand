@@ -1,6 +1,10 @@
 //! Application data locations. Resolving a path never creates files.
 
 mod desktop;
+#[cfg(unix)]
+mod legacy;
+#[cfg(unix)]
+pub use legacy::{legacy_user_config, read_legacy_user_config};
 #[cfg(windows)]
 pub mod machine;
 #[cfg(any(feature = "services", test))]
