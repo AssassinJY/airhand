@@ -32,7 +32,7 @@
 ## 本机 Mac 覆盖升级
 
 - 0.6 起通过 `cargo build --locked --release --manifest-path desktop/Cargo.toml` 和 `packaging/macos/build.sh` 构建，在覆盖前用钥匙串中固定的本地代码签名证书为原生应用签名并保留 entitlements。
-- 覆盖前用 `codesign -d -r-` 核对 designated requirement，并用 `codesign --verify --deep --strict` 验证新包。0.5 的 `app.airhand.client` 和 0.6 的 `app.airhand.desktop` 是不同的应用身份，首次迁移由用户给新身份授权。
+- 覆盖前用 `codesign -d -r-` 核对 designated requirement，并用 `codesign --verify --deep --strict` 验证新包。macOS fork 延用 `app.airhand.client` 与固定签名证书，覆盖升级须验收原有系统权限。
 
 ## Fork 版本
 
