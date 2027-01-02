@@ -10,6 +10,8 @@
 //! | `--service` | 系统服务：在控制台会话里启动被控端并看护它（`service`） | SYSTEM，会话 0 |
 //! | `--agent` | 被控端：连接服务器、采集画面和声音、注入键鼠、同步剪贴板（`agent`） | SYSTEM，控制台会话 |
 //! | `--check-host` / `--check-host-user` | 安装前只读检查已有的机器 / 当前用户被控配置，不解密 | 安装时的身份 |
+//! | `--check-legacy-host` | 只检查 0.5 配置的格式，不解密 | 安装时的身份 |
+//! | `--install-legacy` / `--install-user-legacy` | 先由原被控账户迁移 0.5 配置，再注册新版 | 管理员 / 用户自己 |
 //! | `--install` | 为所有用户安装：复制完文件后注册服务，开机自动启动打开时启动服务 | 管理员 |
 //! | `--install-user` | 仅为当前用户安装：复制完文件后记下安装位置（见 [`user`]） | 用户自己 |
 //! | `--stop` | 升级：覆盖文件之前停下已安装的这一份 Airhand（服务、托盘） | 安装时的身份 |
@@ -135,15 +137,35 @@ pub fn cli() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first()?.as_str();
     let result = match first {
-        "--check-host" | "--check-host-user" if args.len() != 1 => {
+        "--check-host"
+        | "--check-host-user"
+        | "--check-legacy-host"
+        | "--install-legacy"
+        | "--install-user-legacy"
+            if args.len() != 1 =>
+        {
             Err(anyhow::anyhow!("unexpected arguments"))
         }
         "--check-host" => machine_storage(false),
         "--check-host-user" => user_storage().and_then(|()| install_autostart().map(drop)),
-        "--service" => match machine_storage(false) {
-            Ok(()) => return Some(service::run()),
-            Err(e) => Err(e),
-        },
+        "--check-legacy-host" => std::env::current_exe()
+            .map_err(anyhow::Error::from)
+            .and_then(|exe| legacy_autostart(&exe.with_file_name(LEGACY_CONFIG)).map(drop)),
+        "--install-legacy" => {
+            init_console_logging();
+            machine_storage(true)
+                .and_then(|_| migrate_machine())
+                .and_then(|_| install())
+        }
+        "--install-user-legacy" => {
+            init_console_logging();
+            user_storage()
+                .and_then(|_| migrate_selected())
+                .and_then(|_| user::install())
+        }
+        // The SCM callback distinguishes the one-shot migration from
+        // normal service startup before requiring the native host file.
+        "--service" => return Some(service::run()),
         "--agent" => {
             AGENT.store(true, std::sync::atomic::Ordering::Relaxed);
             match machine_storage(false) {
@@ -305,6 +327,10 @@ pub fn state() -> State {
 
 /// 服务登记的程序路径（去掉引号和参数）
 fn service_exe(svc: &Sc) -> Result<PathBuf> {
+    service_registration(svc).map(|(path, _)| path)
+}
+
+fn service_registration(svc: &Sc) -> Result<(PathBuf, String)> {
     unsafe {
         let mut needed = 0u32;
         match QueryServiceConfigW(svc.0, None, 0, &mut needed) {
@@ -318,7 +344,8 @@ fn service_exe(svc: &Sc) -> Result<PathBuf> {
         QueryServiceConfigW(svc.0, Some(cfg), (buf.len() * 8) as u32, &mut needed)
             .context("QueryServiceConfig")?;
         let cmd = (*cfg).lpBinaryPathName.to_string()?;
-        Ok(PathBuf::from(command_exe(&cmd)))
+        let account = (*cfg).lpServiceStartName.to_string()?;
+        Ok((PathBuf::from(command_exe(&cmd)), account))
     }
 }
 
@@ -621,6 +648,67 @@ fn checked_autostart(text: &str) -> Result<bool> {
         .get("autostart")
         .and_then(toml_edit::Item::as_bool)
         .context("missing autostart in config.toml")
+}
+
+const LEGACY_CONFIG: &str = "legacy-config.toml";
+const MIGRATE_SERVICE_ARG: PCWSTR = w!("migrate-legacy-host");
+
+fn legacy_autostart(path: &Path) -> Result<bool> {
+    let bytes = airhand_paths::read_regular(path, 32 * 1024 * 1024)?
+        .context("missing legacy host configuration")?;
+    let text = std::str::from_utf8(&bytes).context("invalid legacy host encoding")?;
+    crate::config::legacy::check_autostart(text)
+}
+
+fn migration_input() -> Result<bool> {
+    let path = crate::config::path().context("host storage not selected")?;
+    anyhow::ensure!(!path.try_exists()?, "native host profile already exists");
+    legacy_autostart(&path.with_file_name(LEGACY_CONFIG))
+}
+
+// Called only under the old host account. Never let ensure_file create a
+// replacement identity when migration failed or the handoff disappeared.
+fn migrate_selected() -> Result<()> {
+    let expected = migration_input()?;
+    crate::config::legacy::migrate()?;
+    anyhow::ensure!(
+        install_autostart()? == expected,
+        "host startup setting changed"
+    );
+    Ok(())
+}
+
+fn migrate_machine() -> Result<()> {
+    let expected = migration_input()?;
+    let svc = open_service(SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_START)?
+        .context("missing legacy Airhand service")?;
+    let (exe, account) = service_registration(&svc)?;
+    anyhow::ensure!(
+        same_file(&exe, &std::env::current_exe()?) && account.eq_ignore_ascii_case("LocalSystem"),
+        "expected the existing LocalSystem Airhand service"
+    );
+    // Only the existing SCM service can open its DPAPI records. The
+    // one-shot invocation never starts the agent, even for autostart=false.
+    unsafe { StartServiceW(svc.0, Some(&[MIGRATE_SERVICE_ARG])) }
+        .context("starting legacy host migration")?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut status = SERVICE_STATUS::default();
+    loop {
+        unsafe { QueryServiceStatus(svc.0, &mut status) }.context("waiting for migration")?;
+        if status.dwCurrentState == SERVICE_STOPPED {
+            break;
+        }
+        anyhow::ensure!(Instant::now() < deadline, "host migration timed out");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    anyhow::ensure!(
+        status.dwWin32ExitCode == 0,
+        "legacy migration service failed with Windows error {}",
+        status.dwWin32ExitCode
+    );
+    // The installer checks only public fields, after the service has exited.
+    anyhow::ensure!(install_autostart()? == expected, "host migration failed");
+    Ok(())
 }
 
 /// `--install`：注册（或更新）服务。不开机自动启动时，升级前开着的话由安装包重新打开托盘，再由托盘启动服务。

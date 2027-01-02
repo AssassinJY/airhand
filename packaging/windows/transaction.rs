@@ -15,6 +15,16 @@ use std::process::Command;
 const WORK: &str = ".airhand-transaction";
 const UNREGISTERED: &str = ".airhand-unregistered";
 const CONFIG: &str = "config.toml";
+const LEGACY: &str = "legacy-config.toml";
+const LEGACY_IMAGE: &str = "airhand-privacy.png";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Fresh,
+    Upgrade,
+    Legacy,
+}
+
 // Old setup media are obsolete, not the installed devices. ConPTY, unlike
 // these files, is an active component and survives in-place upgrades.
 const OBSOLETE: [&str; 5] = [
@@ -221,6 +231,9 @@ impl Install {
             arg,
             "--check-host"
                 | "--check-host-user"
+                | "--check-legacy-host"
+                | "--install-legacy"
+                | "--install-user-legacy"
                 | "--install"
                 | "--install-user"
                 | "--stop"
@@ -245,10 +258,11 @@ impl Install {
     fn install(
         &self,
         source: &Path,
-        upgrade: bool,
+        mode: Mode,
         mut run: impl FnMut(&Path, &str) -> Result<()>,
     ) -> Result<()> {
         let root = &self.root;
+        let upgrade = mode != Mode::Fresh;
         if root.join(UNREGISTERED).try_exists()? {
             return Err(Error::other(
                 "finish the pending uninstall before installing",
@@ -274,6 +288,8 @@ impl Install {
         let mut backups = Vec::new();
         let mut stopped = false;
         let mut registering = false;
+        let mut staged = false;
+        let handoff = self.host.join(LEGACY);
         let attempt = (|| {
             // Prepare the complete payload on the destination volume first.
             // Extraction errors or lack of space must not interrupt the host.
@@ -284,7 +300,22 @@ impl Install {
             }
             // The staged app reads only this scope's host configuration.
             // Check it before --stop, then revalidate during registration.
-            if self.check_host(self.machine)? && self.host.join(CONFIG).try_exists()? {
+            let configured =
+                self.check_host(self.machine)? && self.host.join(CONFIG).try_exists()?;
+            if mode == Mode::Legacy {
+                if configured || handoff.try_exists()? || !root.join("airhand.exe").try_exists()? {
+                    return Err(Error::other(
+                        "legacy upgrade requires a distinct, empty host profile",
+                    ));
+                }
+                security::check_entry(&stage, self.machine, true)?;
+                security::check_entry(&root.join(CONFIG), self.machine, false)?;
+                security::check_entry(&root.join(LEGACY_IMAGE), self.machine, false)?;
+                // Read-only public-field check in the staged binary. The old
+                // tray may still write its settings before --stop completes.
+                copy_file_new(&root.join(CONFIG), &stage.join(LEGACY))?;
+                run(&stage, "--check-legacy-host")?;
+            } else if configured {
                 security::check_entry(&stage, self.machine, true)?;
                 run(&stage, preflight)?;
             }
@@ -294,7 +325,10 @@ impl Install {
             }
             // Registration may create or change host files. Save the final
             // state after --stop, never the surrounding application data.
-            self.check_host(self.machine)?;
+            self.check_host(self.machine || mode == Mode::Legacy)?;
+            if mode == Mode::Legacy && self.host.join(CONFIG).try_exists()? {
+                return Err(Error::other("another host profile appeared during upgrade"));
+            }
             for name in HOST_FILES {
                 backups.push(DataBackup::save(
                     self.host.join(name),
@@ -321,13 +355,45 @@ impl Install {
                     moved.push((name, true));
                 }
             }
-            registering = true;
-            run(root, register)
+            if mode == Mode::Legacy {
+                security::check_entry(&root.join(CONFIG), self.machine, false)?;
+                copy_file_new(&root.join(CONFIG), &handoff)?;
+                staged = true;
+                let image = root.join(LEGACY_IMAGE);
+                let target = self.host.join("privacy.png");
+                if image.try_exists()? && !target.try_exists()? {
+                    security::check_entry(&image, self.machine, false)?;
+                    copy_file_new(&image, &target)?;
+                }
+                registering = true;
+                run(
+                    root,
+                    if self.machine {
+                        "--install-legacy"
+                    } else {
+                        "--install-user-legacy"
+                    },
+                )?;
+                if !self.check_host(false)? || !self.host.join(CONFIG).try_exists()? {
+                    return Err(Error::other(
+                        "legacy host migration did not publish a profile",
+                    ));
+                }
+                remove_file(&handoff)?;
+            } else {
+                registering = true;
+                run(root, register)?;
+            }
+            Ok(())
         })();
         if let Err(error) = attempt {
             eprintln!("Install failed: {error}. Rolling back…");
-            let restored = if registering {
+            if registering {
                 let _ = run(root, if upgrade { "--stop" } else { "--uninstall" });
+            }
+            let restored = if staged {
+                self.restore_data(&backups).and(remove_file(&handoff))
+            } else if registering {
                 self.restore_data(&backups)
             } else {
                 Ok(())
@@ -452,14 +518,15 @@ fn main() -> Result<()> {
     install.check()?;
     match args[0].to_str() {
         Some("install") if args.len() == 4 => {
-            let upgrade = match args[3].to_str() {
-                Some("fresh") => false,
-                Some("upgrade") => true,
+            let mode = match args[3].to_str() {
+                Some("fresh") => Mode::Fresh,
+                Some("upgrade") => Mode::Upgrade,
+                Some("legacy") => Mode::Legacy,
                 _ => return Err(Error::other("unknown installation mode")),
             };
             let source = std::env::current_exe()?.with_file_name("payload");
             let mut stopped = false;
-            let result = install.install(&source, upgrade, |root, arg| {
+            let result = install.install(&source, mode, |root, arg| {
                 Install::run(root, arg)?;
                 stopped |= arg == "--stop";
                 Ok(())
@@ -544,7 +611,7 @@ mod tests {
             save_host(app);
             for installed in [b"old", b"new"] {
                 let mut calls = Vec::new();
-                app.install(source, true, |dir, arg| {
+                app.install(source, Mode::Upgrade, |dir, arg| {
                     if arg == "--check-host-user" {
                         assert_eq!(dir, app.root.join(WORK).join("new"));
                         assert!(files().all(|name| dir.join(name).is_file()));
@@ -577,7 +644,7 @@ mod tests {
         fixture("missing", |app, source| {
             fs::remove_file(source.join("vcruntime140.dll")).unwrap();
             assert!(
-                app.install(source, true, |_, _| panic!("not staged"))
+                app.install(source, Mode::Upgrade, |_, _| panic!("not staged"))
                     .is_err()
             );
             assert_eq!(fs::read(app.root.join("airhand.exe")).unwrap(), b"old");
@@ -590,7 +657,7 @@ mod tests {
         fixture("preflight", |app, source| {
             fs::create_dir_all(&app.host).unwrap();
             fs::write(app.host.join(CONFIG), b"autostart = false\n[broken").unwrap();
-            let result = app.install(source, true, |dir, arg| {
+            let result = app.install(source, Mode::Upgrade, |dir, arg| {
                 assert_eq!(arg, "--check-host-user");
                 assert_eq!(dir, app.root.join(WORK).join("new"));
                 Err(Error::other("invalid config.toml"))
@@ -606,13 +673,121 @@ mod tests {
     }
 
     #[test]
+    fn legacy_migration_uses_final_profile_and_keeps_originals() {
+        fixture("legacy", |app, source| {
+            let original = app.root.join(CONFIG);
+            let image = app.root.join(LEGACY_IMAGE);
+            fs::write(&original, b"initial").unwrap();
+            fs::write(&image, b"image").unwrap();
+            let mut calls = Vec::new();
+            app.install(source, Mode::Legacy, |dir, arg| {
+                calls.push(arg.to_owned());
+                match arg {
+                    "--check-legacy-host" => {
+                        assert_eq!(fs::read(dir.join(LEGACY))?, b"initial");
+                        assert!(!app.host.exists());
+                    }
+                    "--stop" => fs::write(&original, b"final")?,
+                    "--install-user-legacy" => {
+                        assert_eq!(fs::read(app.host.join(LEGACY))?, b"final");
+                        assert_eq!(fs::read(app.host.join("privacy.png"))?, b"image");
+                        assert!(!app.host.join(CONFIG).exists());
+                        fs::write(app.host.join(CONFIG), PROFILE)?;
+                    }
+                    _ => panic!("unexpected CLI: {arg}"),
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                calls,
+                ["--check-legacy-host", "--stop", "--install-user-legacy"]
+            );
+            assert_eq!(fs::read(original).unwrap(), b"final");
+            assert_eq!(fs::read(image).unwrap(), b"image");
+            assert_eq!(fs::read(app.host.join(CONFIG)).unwrap(), PROFILE);
+            assert!(!app.host.join(LEGACY).exists());
+            assert!(!app.root.join(WORK).exists());
+        });
+    }
+
+    #[test]
+    fn legacy_preflight_refuses_conflicting_or_missing_profiles_before_stop() {
+        fixture("legacy-conflict", |app, source| {
+            assert!(
+                app.install(source, Mode::Legacy, |_, _| panic!("missing source"))
+                    .is_err()
+            );
+            fs::write(app.root.join(CONFIG), b"legacy").unwrap();
+            let result = app.install(source, Mode::Legacy, |_, arg| {
+                assert_eq!(arg, "--check-legacy-host");
+                Err(Error::other("invalid legacy host"))
+            });
+            assert!(result.is_err());
+            save_host(app);
+            assert!(
+                app.install(source, Mode::Legacy, |_, _| panic!("existing host"))
+                    .is_err()
+            );
+            assert_eq!(fs::read(app.host.join(CONFIG)).unwrap(), PROFILE);
+            fs::remove_file(app.host.join(CONFIG)).unwrap();
+            fs::write(app.host.join(LEGACY), b"prior handoff").unwrap();
+            assert!(
+                app.install(source, Mode::Legacy, |_, _| panic!("prior handoff"))
+                    .is_err()
+            );
+            assert_eq!(fs::read(app.host.join(LEGACY)).unwrap(), b"prior handoff");
+            assert_eq!(fs::read(app.root.join("airhand.exe")).unwrap(), b"old");
+            assert!(!app.root.join(WORK).exists());
+        });
+    }
+
+    #[test]
+    fn legacy_failure_restores_previous_binary_and_never_seeds_a_fresh_host() {
+        for no_output in [false, true] {
+            fixture("legacy-rollback", |app, source| {
+                fs::write(app.root.join(CONFIG), b"legacy").unwrap();
+                fs::write(app.root.join(LEGACY_IMAGE), b"image").unwrap();
+                let mut calls = Vec::new();
+                let result = app.install(source, Mode::Legacy, |dir, arg| {
+                    calls.push(arg.to_owned());
+                    if arg == "--install-user-legacy" && !no_output {
+                        fs::write(app.host.join(CONFIG), b"partial")?;
+                        return Err(Error::other("injected migration failure"));
+                    }
+                    if arg == "--install-user" {
+                        assert_eq!(fs::read(dir.join("airhand.exe"))?, b"old");
+                        assert!(!app.host.join(CONFIG).exists());
+                        assert!(!app.host.join(LEGACY).exists());
+                        assert!(!app.host.join("privacy.png").exists());
+                    }
+                    Ok(())
+                });
+                assert!(result.is_err());
+                assert_eq!(
+                    calls,
+                    [
+                        "--check-legacy-host",
+                        "--stop",
+                        "--install-user-legacy",
+                        "--stop",
+                        "--install-user"
+                    ]
+                );
+                assert_eq!(fs::read(app.root.join(CONFIG)).unwrap(), b"legacy");
+                assert!(!app.root.join(WORK).exists());
+            });
+        }
+    }
+
+    #[test]
     fn non_payload_files_are_never_host_data() {
         fixture("foreign", |app, source| {
             for name in HOST_FILES {
                 fs::write(app.root.join(name), b"foreign").unwrap();
             }
             let mut calls = Vec::new();
-            app.install(source, true, |_, arg| {
+            app.install(source, Mode::Upgrade, |_, arg| {
                 calls.push(arg.to_owned());
                 Ok(())
             })
@@ -631,7 +806,7 @@ mod tests {
         fixture("unsafe-host", |app, source| {
             fs::create_dir_all(app.host.join(CONFIG)).unwrap();
             assert!(
-                app.install(source, true, |_, _| panic!("unsafe host"))
+                app.install(source, Mode::Upgrade, |_, _| panic!("unsafe host"))
                     .is_err()
             );
             assert!(app.remove(false, 0, |_| panic!("unsafe host")).is_err());
@@ -652,7 +827,7 @@ mod tests {
                 .unwrap();
             let mut calls = Vec::new();
             assert!(
-                app.install(source, true, |_, arg| {
+                app.install(source, Mode::Upgrade, |_, arg| {
                     calls.push(arg.to_owned());
                     Ok(())
                 })
@@ -669,7 +844,7 @@ mod tests {
     fn only_explicit_uninstall_removes_host_data() {
         for keep in [true, false] {
             fixture(if keep { "keep" } else { "remove" }, |app, source| {
-                app.install(source, true, |_, _| Ok(())).unwrap();
+                app.install(source, Mode::Upgrade, |_, _| Ok(())).unwrap();
                 fs::write(app.root.join("profile.dat"), b"user").unwrap();
                 let data = app.host.parent().unwrap();
                 for dir in ["controller", "preferences", "VirtualDisplay", "host"] {
@@ -736,7 +911,7 @@ mod tests {
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 fs::write(path, b"old").unwrap();
             }
-            app.install(source, true, |_, _| Ok(())).unwrap();
+            app.install(source, Mode::Upgrade, |_, _| Ok(())).unwrap();
             assert!(OBSOLETE.iter().all(|name| !app.root.join(name).exists()));
             app.remove(false, 0, |arg| {
                 assert_eq!(arg, "--uninstall");
@@ -748,9 +923,9 @@ mod tests {
             }
             let unknown = app.root.join("conpty/other.dll");
             fs::write(&unknown, b"keep").unwrap();
-            assert!(app.install(source, false, |_, _| panic!()).is_err());
+            assert!(app.install(source, Mode::Fresh, |_, _| panic!()).is_err());
             fs::remove_file(unknown).unwrap();
-            app.install(source, false, |_, _| Ok(())).unwrap();
+            app.install(source, Mode::Fresh, |_, _| Ok(())).unwrap();
             assert!(CONPTY.iter().all(|name| app.root.join(name).is_file()));
             let mut calls = vec![];
             app.remove(true, USBIP | CONPTY_PACKAGE, |arg| {
@@ -777,14 +952,14 @@ mod tests {
             // NSIS deletes its own image, but never removes unrelated files.
             fs::remove_file(app.root.join("uninstall.exe")).unwrap();
             assert!(
-                app.install(source, false, |_, _| panic!("non-empty folder"))
+                app.install(source, Mode::Fresh, |_, _| panic!("non-empty folder"))
                     .is_err()
             );
             assert_eq!(fs::read(app.root.join("unrelated.txt")).unwrap(), b"old");
             fs::remove_file(app.root.join("unrelated.txt")).unwrap();
             fs::remove_dir(&app.root).unwrap();
             let mut calls = Vec::new();
-            app.install(source, false, |_, arg| {
+            app.install(source, Mode::Fresh, |_, arg| {
                 calls.push(arg.to_owned());
                 Ok(())
             })
@@ -798,7 +973,7 @@ mod tests {
             fs::remove_file(app.root.join("uninstall.exe")).unwrap();
             assert!(HOST_FILES.iter().all(|name| !app.host.join(name).exists()));
             calls.clear();
-            app.install(source, false, |_, arg| {
+            app.install(source, Mode::Fresh, |_, arg| {
                 calls.push(arg.to_owned());
                 Ok(())
             })
@@ -818,7 +993,7 @@ mod tests {
         ] {
             fixture(id, |app, source| {
                 save_host(app);
-                app.install(source, true, |_, _| Ok(())).unwrap();
+                app.install(source, Mode::Upgrade, |_, _| Ok(())).unwrap();
                 let lock = File::options()
                     .read(true)
                     .share_mode(0)
@@ -840,7 +1015,7 @@ mod tests {
                 assert!(app.root.join("uninstall.exe").exists());
                 drop(lock);
                 assert!(
-                    app.install(source, true, |_, _| panic!("pending removal"))
+                    app.install(source, Mode::Upgrade, |_, _| panic!("pending removal"))
                         .is_err()
                 );
                 // A new uninstaller process no longer has the radio-button state.
@@ -889,7 +1064,7 @@ mod tests {
     fn failed_registration_restores_files_config_and_registration() {
         fixture("rollback", |app, source| {
             let mut calls = Vec::new();
-            let result = app.install(source, true, |_, arg| {
+            let result = app.install(source, Mode::Upgrade, |_, arg| {
                 calls.push(arg.to_owned());
                 if calls.len() == 2 {
                     assert_eq!(fs::read(app.root.join("airhand.exe"))?, b"new");
@@ -928,7 +1103,7 @@ mod tests {
             fs::write(&config, b"prior config").unwrap();
             fs::write(&image, b"prior image").unwrap();
             let mut lock = None;
-            let result = app.install(source, true, |_, arg| {
+            let result = app.install(source, Mode::Upgrade, |_, arg| {
                 if arg == "--install-user" {
                     assert!(lock.is_none(), "must not restart with incomplete data");
                     fs::write(&config, b"partial registration")?;
@@ -965,22 +1140,26 @@ mod tests {
                     save_host(&app);
                     fs::write(app.host.join("other"), b"unknown").unwrap();
                     let mut calls = Vec::new();
-                    let result = app.install(source, upgrade, |_, arg| {
-                        calls.push(arg.to_owned());
-                        match arg {
-                            // Back up the final write, not the preflight state.
-                            "--stop" if calls.len() == 2 => {
-                                fs::write(app.host.join(CONFIG), b"final")?
+                    let result = app.install(
+                        source,
+                        if upgrade { Mode::Upgrade } else { Mode::Fresh },
+                        |_, arg| {
+                            calls.push(arg.to_owned());
+                            match arg {
+                                // Back up the final write, not the preflight state.
+                                "--stop" if calls.len() == 2 => {
+                                    fs::write(app.host.join(CONFIG), b"final")?
+                                }
+                                "--install-user" if calls.len() <= 3 => {
+                                    fs::write(app.host.join(CONFIG), b"changed")?;
+                                    fs::remove_file(app.host.join("privacy.png"))?;
+                                    return Err(Error::other("injected registration failure"));
+                                }
+                                _ => {}
                             }
-                            "--install-user" if calls.len() <= 3 => {
-                                fs::write(app.host.join(CONFIG), b"changed")?;
-                                fs::remove_file(app.host.join("privacy.png"))?;
-                                return Err(Error::other("injected registration failure"));
-                            }
-                            _ => {}
-                        }
-                        Ok(())
-                    });
+                            Ok(())
+                        },
+                    );
                     assert!(result.is_err());
                     if upgrade {
                         assert_eq!(

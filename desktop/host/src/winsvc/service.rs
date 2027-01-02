@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use tracing::{error, info, warn};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_CALL_NOT_IMPLEMENTED, HANDLE, NO_ERROR, WAIT_OBJECT_0,
+    CloseHandle, ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_DATA, HANDLE, NO_ERROR, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::{
     DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
@@ -78,6 +78,10 @@ pub fn run() -> i32 {
 }
 
 fn report(state: SERVICE_STATUS_CURRENT_STATE, wait_hint: Duration) {
+    report_status(state, wait_hint, NO_ERROR.0);
+}
+
+fn report_status(state: SERVICE_STATUS_CURRENT_STATE, wait_hint: Duration, exit_code: u32) {
     static CHECKPOINT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let Some(g) = GLOBALS.get() else { return };
     let pending = state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING;
@@ -89,7 +93,7 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE, wait_hint: Duration) {
         } else {
             0
         },
-        dwWin32ExitCode: NO_ERROR.0,
+        dwWin32ExitCode: exit_code,
         dwServiceSpecificExitCode: 0,
         dwCheckPoint: if pending {
             CHECKPOINT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -131,7 +135,7 @@ unsafe extern "system" fn handler(
     }
 }
 
-unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
+unsafe extern "system" fn service_main(argc: u32, argv: *mut PWSTR) {
     let setup = || -> Result<()> {
         let stop = Owned(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }?);
         let session = Owned(unsafe { CreateEventW(None, false, false, PCWSTR::null()) }?);
@@ -148,6 +152,29 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     };
     if let Err(e) = setup() {
         error!("can't start the service: {e:#}");
+        return;
+    }
+    // Only SCM supplies these arguments. argv[0] is the service name.
+    // A migration is a short-lived operation and must never enable hosting.
+    let migrating = argc == 2
+        && !argv.is_null()
+        && unsafe {
+            let arg = *argv.add(1);
+            !arg.is_null() && arg.as_wide() == super::MIGRATE_SERVICE_ARG.as_wide()
+        };
+    if migrating {
+        report(SERVICE_START_PENDING, Duration::from_secs(30));
+        if let Err(e) = super::machine_storage(true).and_then(|_| super::migrate_selected()) {
+            error!("could not migrate the legacy host: {e:#}");
+            report_status(SERVICE_STOPPED, Duration::ZERO, ERROR_INVALID_DATA.0);
+        } else {
+            report(SERVICE_STOPPED, Duration::ZERO);
+        }
+        return;
+    }
+    if let Err(e) = super::machine_storage(false) {
+        error!("invalid machine host profile: {e:#}");
+        report_status(SERVICE_STOPPED, Duration::ZERO, ERROR_INVALID_DATA.0);
         return;
     }
     report(SERVICE_RUNNING, Duration::ZERO);

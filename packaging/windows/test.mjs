@@ -45,9 +45,10 @@ function checkLayout() {
   const helpers = [...installer.matchAll(/^\s*File "\$\{WORK\}\\([^"]+)"/gm)].map(([, name]) => name);
   assert.deepEqual(helpers, ["transaction.exe", "transaction.exe"]);
   const modes = [...installer.matchAll(/StrCpy \$2 "([\w-]+)"/g)].map(([, mode]) => mode);
-  assert.deepEqual(modes.sort(), ["fresh", "keep", "resume", "uninstall", "upgrade"]);
+  assert.deepEqual(modes.sort(), ["fresh", "keep", "legacy", "resume", "uninstall", "upgrade"]);
+  assert.match(installer, /Call Publish[\s\S]*?StrCpy \$0 \$OldVersion 4\s+\$\{If\} \$0 == "0\.5\."\s+StrCpy \$2 "legacy"/);
   const cli = read("../../desktop/host/src/winsvc/mod.rs");
-  for (const flag of ["--check-host", "--check-host-user", "--install", "--install-user", "--stop", "--uninstall"]) {
+  for (const flag of ["--check-host", "--check-host-user", "--install", "--install-user", "--stop", "--uninstall", "--check-legacy-host", "--install-legacy", "--install-user-legacy"]) {
     assert.ok(cli.includes(`"${flag}"`), `desktop does not handle ${flag}`);
   }
   assert.match(installer, /!insertmacro WaitForSetup "runas"\s+\$\{IfNot\} \$\{Errors\}\s+Call FinishElevation/);

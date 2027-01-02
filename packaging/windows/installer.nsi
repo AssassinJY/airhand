@@ -393,6 +393,14 @@ Section "Airhand" InstallSection
     Call UndoPublish
     !insertmacro Fail 1603 "$(Failed)"
   ${EndIf}
+  ; Publish saved the previous DisplayVersion before updating it. Never
+  ; import a stale config.toml during a later 0.6 repair or reinstall.
+  ${If} $AirhandExisting != ""
+    StrCpy $0 $OldVersion 4
+    ${If} $0 == "0.5."
+      StrCpy $2 "legacy"
+    ${EndIf}
+  ${EndIf}
   DetailPrint "Installing Airhand ${VERSION}…"
   nsExec::ExecToLog '"$PLUGINSDIR\transaction.exe" install $Mode "$INSTDIR" $2'
   Pop $0

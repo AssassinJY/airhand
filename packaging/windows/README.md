@@ -92,6 +92,29 @@ only the displaced files from `old/` and the matching registration, or restore
 a known-good snapshot. Do not blindly delete the backup. An interrupted
 transaction is **not** automatically recovered after power loss.
 
+## Upgrading this fork from 0.5
+
+The 0.5 updater invokes the new setup with `/P`, using UAC for all users.
+Only an existing 0.5 uninstall registration selects the legacy transaction.
+A native host profile or an unfinished `host/legacy-config.toml` handoff
+blocks the upgrade before the old process stops. Resolve that conflict
+before retrying. Never delete an identity merely to get past this check.
+
+Setup checks an isolated copy of the legacy TOML, stops the old app, then
+copies the final configuration into the selected host directory as
+`legacy-config.toml`. The optional `airhand-privacy.png` becomes
+`privacy.png` when no image is already present. The original files remain
+beside the executable for rollback and per-user controller migration.
+Treat them as sensitive backups even after a later uninstall.
+
+For all users, the existing LocalSystem service runs once with an SCM
+migration argument. It must report successful completion and publish a
+valid host profile before normal registration and optional startup. The
+installer never opens SYSTEM's DPAPI keys or removes the service. Its
+registry `Environment` values stay in place. For just one user, conversion
+runs under the installing user. A failed migration rolls back the program
+and host files. A later 0.6 upgrade ignores the old program-directory files.
+
 ## Validation
 
 ```powershell
@@ -141,3 +164,14 @@ checks above do not exercise UAC, service control, hardware or real upgrades.
    in-place upgrade. Reinstall under the same account and scope. Check
    that only **Reinstall later** keeps the host code and previously paired
    controller access. Repeat with a locked DLL and retry the uninstall.
+
+
+For the cross-generation test, snapshot a disposable Windows x64 VM with
+the released `0.5.7-sun.22`, matching test relay, test devices and a known
+multi-string service `Environment`. Use the old in-app update action.
+Check that the recorded scope and path, startup choice, service environment,
+host identity, prior pairings and saved devices survive. Verify the tray
+returns in the signed-in session, then reconnect with and without a locked
+desktop. Repeat with startup disabled and a closed tray using direct `/P`.
+An invalid DPAPI record must roll back to the previous executable, service,
+tray and unchanged original data. Test both installation scopes.
