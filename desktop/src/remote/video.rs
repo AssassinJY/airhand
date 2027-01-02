@@ -10,6 +10,7 @@ pub(super) struct Spotlight {
     active: Option<(MultiDisplayLayout, usize)>,
     hover: Option<(usize, Task<()>)>,
     switched: Option<Instant>,
+    drag_target: Option<usize>,
 }
 
 impl Remote {
@@ -17,6 +18,7 @@ impl Remote {
         self.pan = Default::default();
         self.spotlight.active = None;
         self.spotlight.hover = None;
+        self.set_thumbnail_drag_target(None);
         self.cursor.cancel();
         for stream in 0..MAX_STREAMS {
             self.retire(stream, window);
@@ -97,6 +99,7 @@ impl Remote {
             self.pan = Default::default();
             self.spotlight.active = None;
             self.spotlight.hover = None;
+            self.set_thumbnail_drag_target(None);
         }
         for stream in 0..MAX_STREAMS {
             let i = stream as usize;
@@ -175,6 +178,14 @@ impl Remote {
         self.tiles.iter().enumerate().find_map(|(i, tile)| {
             (i != active && tile.is_some_and(|rect| rect.contains(position))).then_some(i)
         })
+    }
+
+    pub(super) fn set_thumbnail_drag_target(&mut self, target: Option<usize>) -> bool {
+        if self.spotlight.drag_target == target {
+            return false;
+        }
+        self.spotlight.drag_target = target;
+        true
     }
 
     fn spotlight_display(&mut self, stream: usize, cx: &mut Context<Self>) {
@@ -262,6 +273,7 @@ impl Remote {
         };
         if self.spotlight.active != spotlight {
             self.spotlight.hover = None;
+            self.set_thumbnail_drag_target(None);
             if self.spotlight.active.map(|(_, active)| active)
                 != spotlight.map(|(_, active)| active)
             {
@@ -342,6 +354,22 @@ impl Remote {
         // Above the picture, inside the clipped input plane and below the
         // toolbar. On Windows this plane is deferred over DirectComposition.
         el = el.children(self.annotation_preview());
+        if !self.mouse.buttons.is_empty()
+            && !self.locked()
+            && let Some(index) = self.spotlight.drag_target
+            && let Some(rect) = self.tiles[index]
+        {
+            el = el.child(
+                div()
+                    .absolute()
+                    .left(px(rect.left - viewport.left))
+                    .top(px(rect.top - viewport.top))
+                    .w(px(rect.width))
+                    .h(px(rect.height))
+                    .border_2()
+                    .border_color(rgb(0x78adff)),
+            );
+        }
         self.check_mouse(window);
         // A stationary pointer still moves across the host while panning.
         // Keep remote hover and held-button drags in sync with the new view.
@@ -387,11 +415,19 @@ impl Remote {
                 {
                     this.spotlight.hover = None;
                     this.mouse.stop_motion();
+                    if this.set_thumbnail_drag_target(None) {
+                        cx.notify();
+                    }
                     return;
                 }
-                if !this.locked()
-                    && let Some(stream) = this.thumbnail(event.position)
-                {
+                let thumbnail = (!this.locked())
+                    .then(|| this.thumbnail(event.position))
+                    .flatten();
+                let held = !this.mouse.buttons.is_empty();
+                if this.set_thumbnail_drag_target(if held { thumbnail } else { None }) {
+                    cx.notify();
+                }
+                if let Some(stream) = thumbnail.filter(|_| !held) {
                     this.watch_thumbnails(stream, w, cx);
                     this.mouse.stop_motion();
                     #[cfg(not(windows))]
@@ -413,8 +449,11 @@ impl Remote {
                     this.input(vec![position]);
                 }
             }))
-            .on_mouse_exit(cx.listener(|this, _, _, _| {
+            .on_mouse_exit(cx.listener(|this, _, _, cx| {
                 this.spotlight.hover = None;
+                if this.set_thumbnail_drag_target(None) {
+                    cx.notify();
+                }
                 this.pan.stop();
                 this.mouse.stop_motion();
             }))
@@ -430,14 +469,12 @@ impl Remote {
                     return;
                 }
                 w.focus(&this.focus, cx);
-                if !this.locked()
+                if this.mouse.buttons.is_empty()
+                    && !this.locked()
                     && let Some(stream) = this.thumbnail(event.position)
                 {
                     this.spotlight.hover = None;
-                    if w.is_window_active()
-                        && event.button == MouseButton::Left
-                        && this.mouse.buttons.is_empty()
-                    {
+                    if w.is_window_active() && event.button == MouseButton::Left {
                         this.spotlight_display(stream, cx);
                     }
                     cx.stop_propagation();

@@ -199,6 +199,7 @@ impl Remote {
         let before = self.cursor_in_video();
         self.mouse.disarm();
         self.mouse.buttons = Default::default();
+        self.set_thumbnail_drag_target(None);
         self.sync_cursor_setting(before);
     }
 
@@ -360,10 +361,23 @@ impl Remote {
     }
 
     pub(super) fn pointer_at(&self, position: Point<Pixels>, w: &Window) -> Option<InputEvent> {
+        self.pointer_target(position, w, false)
+    }
+
+    fn pointer_target(
+        &self,
+        position: Point<Pixels>,
+        w: &Window,
+        dragging: bool,
+    ) -> Option<InputEvent> {
         if self.locked() || self.dock.blocks(position) || !self.viewport(w).contains(position) {
             return None;
         }
-        hit_test(&self.input_tiles(), position)
+        if dragging {
+            hit_test(&self.tiles, position)
+        } else {
+            hit_test(&self.input_tiles(), position)
+        }
     }
 
     pub(super) fn mouse_button(
@@ -384,7 +398,9 @@ impl Remote {
             cx.notify();
             return;
         }
-        let at = self.pointer_at(position, w);
+        // A held press belongs to the remote desktop. Map its next edge to
+        // the thumbnail under the pointer before releasing the button.
+        let at = self.pointer_target(position, w, !self.mouse.buttons.is_empty());
         if down
             && (!w.is_window_active() || !self.interactive() || (at.is_none() && !self.locked()))
         {
@@ -407,6 +423,9 @@ impl Remote {
         }
         self.input(button_batch(at, edge, self.locked()));
         if !down {
+            if self.mouse.buttons.is_empty() && self.set_thumbnail_drag_target(None) {
+                cx.notify();
+            }
             self.sync_mouse(false, w, cx);
             self.refresh_cursor(w, cx);
         }
