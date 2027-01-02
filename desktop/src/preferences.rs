@@ -3,7 +3,7 @@
 
 mod store;
 mod updates;
-pub(crate) use store::Worker;
+pub(crate) use store::{Worker, import_legacy};
 
 use airhand_host::{
     i18n::{self, Lang},

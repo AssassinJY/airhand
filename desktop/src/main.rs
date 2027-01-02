@@ -68,6 +68,16 @@ fn main() -> anyhow::Result<()> {
         Err(e) => return failed_start(e),
     };
     let _log = logging::start(&startup::paths().logs);
+    // Migration must precede both the preferences worker and the first
+    // Profile::load. A portable Windows binary cannot trust an adjacent TOML.
+    if !start.mode.isolated && start.mode.install != startup::Installation::Portable {
+        let paths = startup::paths();
+        if let Err(e) = airhand_profile::legacy::migrate(paths, |prefs| {
+            preferences::import_legacy(paths, prefs)
+        }) {
+            return failed_start(e.context("could not migrate legacy controller settings"));
+        }
+    }
     let runtime = tokio::runtime::Runtime::new()?;
     let entered = runtime.enter();
     // Probe HEVC extensions/plugins outside the UI and networking threads.

@@ -145,6 +145,53 @@ pub(super) fn save_keymaps(paths: &DesktopPaths, before: &Keymaps, after: &Keyma
     write_atomic(&paths.preferences.join(KEYMAPS), &bytes)
 }
 
+/// Called under the controller's first-use lock. Never replace an existing
+/// per-user preference file, including an unreadable one or a prior partial import.
+pub(crate) fn import_legacy(
+    paths: &DesktopPaths,
+    prefs: airhand_profile::legacy::Preferences,
+) -> Result<()> {
+    use crate::input::mapping::{Modifier, ModifierMap};
+    let mapping = |keys: airhand_profile::legacy::Modifiers| {
+        ModifierMap(keys.map(|key| match key {
+            "Control" => Modifier::Control,
+            "Alt" => Modifier::Alt,
+            "Meta" => Modifier::Meta,
+            _ => unreachable!("validated legacy modifier"),
+        }))
+    };
+    let dir = &paths.preferences;
+    let _guard = lock_directory(dir)?;
+    let maps = Keymaps {
+        modifiers: prefs.windows_modifiers.map(mapping).unwrap_or_default(),
+        device_modifiers: prefs
+            .mac_modifiers
+            .into_iter()
+            .map(|(host, keys)| (host, mapping(keys)))
+            .collect(),
+        ..Default::default()
+    };
+    if maps != Keymaps::default() && read_regular(&dir.join(KEYMAPS), KEYMAP_LIMIT)?.is_none() {
+        maps.validate().map_err(anyhow::Error::msg)?;
+        write_new(&dir.join(KEYMAPS), &serde_json::to_vec(&maps)?)?;
+    }
+    if read_regular(&dir.join(SETTINGS), JSON_LIMIT)?.is_none() {
+        let mut settings = Settings::defaults();
+        settings.appearance.language = match prefs.language.as_deref() {
+            Some("zh") => Lang::Zh,
+            Some("en") => Lang::En,
+            _ => settings.appearance.language,
+        };
+        settings.appearance.theme = match prefs.theme.as_deref() {
+            Some("light") => Theme::Light,
+            Some("system" | "auto") => Theme::System,
+            _ => Theme::Dark, // 0.5 default
+        };
+        write_new(&dir.join(SETTINGS), &serde_json::to_vec_pretty(&settings)?)?;
+    }
+    Ok(())
+}
+
 pub(super) fn load_or_create(paths: &DesktopPaths) -> Result<Settings> {
     let dir = &paths.preferences;
     let _guard = lock_directory(dir)?;
@@ -217,6 +264,40 @@ pub(super) fn reset(paths: &DesktopPaths) -> Result<Settings> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn legacy_appearance_and_authenticated_host_mappings_are_create_only() {
+        use crate::input::mapping::{Modifier::*, ModifierMap};
+        use airhand_profile::legacy::Preferences;
+        let root = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::isolated(root.path()).unwrap();
+        let host = "ac".repeat(32);
+        let prefs = Preferences {
+            language: Some("zh".to_owned()),
+            theme: Some("light".to_owned()),
+            windows_modifiers: Some(["Alt", "Meta", "Control"]),
+            mac_modifiers: [(host.clone(), ["Meta", "Alt", "Control"])].into(),
+        };
+        import_legacy(&paths, prefs).unwrap();
+        let maps = keymaps(&paths).unwrap();
+        assert_eq!(maps.modifier_map(None), ModifierMap([Alt, Meta, Control]));
+        assert_eq!(
+            maps.modifier_map(Some(&host)),
+            ModifierMap([Meta, Alt, Control])
+        );
+        import_legacy(
+            &paths,
+            Preferences {
+                windows_modifiers: Some(["Meta", "Control", "Alt"]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(keymaps(&paths).unwrap(), maps);
+        let saved = load_or_create(&paths).unwrap();
+        assert_eq!(saved.appearance.theme, Theme::Light);
+        assert_eq!(saved.appearance.language, Lang::Zh);
+    }
 
     #[test]
     fn keymaps_round_trip_without_overwriting_stale_or_damaged_data() {

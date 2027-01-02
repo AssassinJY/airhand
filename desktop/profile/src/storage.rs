@@ -19,7 +19,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{DEFAULT_SERVER, DEFAULT_SERVER_FP, Device, MAX_RELAYS, Relay, address};
 
-const FILE_NAME: &str = "profile.dat";
+pub(super) const FILE_NAME: &str = "profile.dat";
 pub(super) const VERSION: u8 = 3;
 pub(super) const MAX_BYTES: usize = 1024 * 1024;
 // Trust outlives the editable list. Never evict an old certificate to make room.
@@ -84,7 +84,10 @@ impl Drop for State {
 
 impl State {
     fn new() -> Result<Self> {
-        let seed = Relay::new("", DEFAULT_SERVER, DEFAULT_SERVER_FP)?;
+        Self::with_seed(Relay::new("", DEFAULT_SERVER, DEFAULT_SERVER_FP)?)
+    }
+
+    pub(super) fn with_seed(seed: Relay) -> Result<Self> {
         let mut remembered = BTreeMap::new();
         if let Some(fp) = parse_fingerprint(&seed.fingerprint)? {
             remembered.insert(seed.server.clone(), fp);
@@ -118,7 +121,7 @@ impl State {
         Ok(state)
     }
 
-    fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
+    pub(super) fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
         self.validate()?;
         let bytes = Zeroizing::new(serde_json::to_vec(self)?);
         #[cfg(windows)]

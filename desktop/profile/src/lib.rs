@@ -10,9 +10,10 @@
 
 mod backup;
 pub mod devices;
-pub mod legacy_relay;
 #[cfg(windows)]
 pub mod dpapi;
+pub mod legacy;
+pub mod legacy_relay;
 mod relays;
 mod session;
 mod storage;
