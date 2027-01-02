@@ -1,57 +1,46 @@
-# 发布 fork 标签 v0.5.7-sun.N，各端使用同一产品版本。
-# Android versionCode = 50799 + N。
+# 推送 v0.6.0-sun.N 构建签名客户端并上传到草稿 Release。
+# 手动运行默认只上传 Actions 构建产物。在同一个 tag 上显式选择 publish-stable 才公开正式版。
+# Windows x64、macOS arm64 和 Android 的文件名也是客户端查找更新的依据。
 #
-# 自动更新：客户端从 AIRHAND_UPDATE_REPO 指定的仓库检查 Releases。正式版通道读取正式版本，预发布通道也读取 Pre-release。
-# 配置更新公钥后只按签名清单校验。未配置时只直连 GitHub，用其摘要或 SHA256SUMS.txt 校验。
-# 所以改文件名时要一起改客户端（client/src-tauri/src/update/、android/.../core/Update.kt）。
-# Android 的自动更新要求每次用同一个密钥签名（配置下面的 ANDROID_KEYSTORE_*），否则系统装不上。
-#
-# 仓库 Settings → Secrets and variables → Actions 中可选配置：
-#   Variables：AIRHAND_SERVER 和 AIRHAND_SERVER_FP 成对配置，用于预置中转地址和证书指纹。
-#              两项留空时，用户在客户端设置中填写中转地址。
-#   更新加速（两项一起配置，见 docs/building.zh-CN.md；不配置只支持直连）：
-#   Variable: AIRHAND_UPDATE_PUBLIC_KEY    P-256 公钥（SPKI，Base64）
-#   Secret:   AIRHAND_UPDATE_PRIVATE_KEY   对应的私钥（PEM，只给 Publish 的签名步骤）
-#   Secrets（必需，Android 发布签名；缺少任一项时发布失败）：
-#                      ANDROID_KEYSTORE_BASE64    keystore 文件的 base64（base64 -w0 release.jks）
-#                      ANDROID_KEYSTORE_PASSWORD  keystore 密码
-#                      ANDROID_KEY_ALIAS          密钥别名
-#                      ANDROID_KEY_PASSWORD       密钥密码（和 keystore 密码相同可以不填）
-#
-# 发布的文件（V = 版本号，如 0.4.0-rc.1）：
-#   Airhand_V_windows-x64-setup.exe      Windows 安装包（NSIS）
-#   Airhand_V_macos-arm64.dmg            macOS Apple 芯片
-#   Airhand_V_android.apk                Android（arm64-v8a / armeabi-v7a / x86_64）
-#   SHA256SUMS.txt
-#   Airhand-update.json                 更新清单和签名（配置了更新密钥时）
-#
+# Actions Variables:
+#   AIRHAND_SERVER / AIRHAND_SERVER_FP  可同时留空，使用回环占位地址，安装后手动配置中转。
+#   AIRHAND_UPDATE_PUBLIC_KEY            可选，与 AIRHAND_UPDATE_PRIVATE_KEY 一起配置。
+# Actions Secrets:
+#   ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS  必需。
+#   ANDROID_KEY_PASSWORD  可选，为空时使用 keystore 密码。
+#   AIRHAND_UPDATE_PRIVATE_KEY  可选，只用于 Release 更新清单签名。
+# Environment macos-signing（仅允许 main 和 fork tag）:
+#   MACOS_P12_BASE64 / MACOS_P12_PASSWORD  必需，固定证书由 sign-macos.sh 校验。
 name: Client builds and releases
 
 on:
-  workflow_dispatch: {} # 仅验证签名，不发布
   push:
     tags:
-      - "v0.5.7-sun.*"
-  release:
-    types: [published, released]
+      - "v0.6.0-sun.*"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Upload Actions artifacts or publish a stable release after upgrade signoff"
+        type: choice
+        options:
+          - build
+          - publish-stable
+        default: build
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event.release.tag_name || github.ref_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 env:
   AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER || '127.0.0.1:4433' }}
   AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
-  # 自动更新从这个仓库的 Releases 取新版本（见文件开头）
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
   AIRHAND_UPDATE_PUBLIC_KEY: ${{ vars.AIRHAND_UPDATE_PUBLIC_KEY }}
   CARGO_TERM_COLOR: always
-  # macOS 26 镜像上的 Xcode，固定版本以便复现发布构建。
-  XCODE_VERSION: "26.6"
-  TAG: ${{ github.event.release.tag_name || github.ref_name }}
+  XCODE_VERSION: "27.2"
 
 defaults:
   run:
@@ -59,231 +48,197 @@ defaults:
 
 jobs:
   prepare:
-    if: github.event_name == 'push' || startsWith(github.event.release.tag_name, 'v0.5.7-sun.')
     name: Prepare
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       version: ${{ steps.meta.outputs.version }}
-      complete: ${{ steps.release.outputs.complete }}
     steps:
       - uses: actions/checkout@v6
-
-      - name: Check update public key
-        run: |
-          node .github/scripts/sign-update.mjs check
-          node --test .github/scripts/sign-update.test.mjs
-
-      - name: Validate release tag and relay settings
-        id: meta
-        env:
-          AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
-        run: |
-          tag="$TAG"
-          if [[ ! "$tag" =~ ^v0\.5\.7-sun\.[1-9][0-9]*$ ]]; then
-            echo "::error::Expected v0.5.7-sun.N"
-            exit 1
-          fi
-
-          if [[ -n "$AIRHAND_SERVER" || -n "$AIRHAND_SERVER_FP" ]]; then
-            fp_digits="$(printf '%s' "$AIRHAND_SERVER_FP" | tr -d ' :\t\r\n')"
-            if [[ -z "$AIRHAND_SERVER" || ! "$fp_digits" =~ ^[0-9A-Fa-f]{64}$ ]]; then
-              echo "::error::Set both AIRHAND_SERVER and a valid AIRHAND_SERVER_FP, or leave both empty"
-              exit 1
-            fi
-          fi
-
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Check published release assets
-        id: release
-        if: github.event_name == 'release'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          assets="$(gh release view "$TAG" --json assets --jq '.assets[] | select(.state == "uploaded" and .size > 0) | .name')"
-          for file in "Airhand_${VERSION}_windows-x64-setup.exe" "Airhand_${VERSION}_macos-arm64.dmg" \
-                      "Airhand_${VERSION}_android.apk" SHA256SUMS.txt; do
-            if ! grep -Fxq "$file" <<< "$assets"; then
-              echo "complete=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done
-          if [[ -n "$AIRHAND_UPDATE_PUBLIC_KEY" ]]; then
-            # 正式发布时，原预发布版的签名清单也需要更新。
-            if ! grep -Fxq Airhand-update.json <<< "$assets" ||
-               ! gh release download "$TAG" --pattern Airhand-update.json --output - |
-                 jq -e '.payload | fromjson | .prerelease == ${{ github.event.release.prerelease }}' > /dev/null; then
-              echo "complete=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          echo "complete=true" >> "$GITHUB_OUTPUT"
-
-  # ───────────── 桌面客户端 ─────────────
-
-  windows:
-    name: Windows x64
-    needs: prepare
-    if: needs.prepare.outputs.complete != 'true'
-    runs-on: windows-latest
-    timeout-minutes: 90
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-    steps:
-      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: client/package-lock.json
+          package-manager-cache: false
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      # OpenH264 的 x86 汇编优化（软件编码回退时用）；装不上只是少了汇编，不影响构建
-      - name: Install NASM
+      - name: Parse version and mode
+        id: meta
+        env:
+          MODE: ${{ inputs.mode }}
         run: |
-          if choco install nasm -y --no-progress; then
-            echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main && "$MODE" == build ]]; then
+            tag="v$(node .github/scripts/set-version.mjs --print)"
           else
-            echo "::warning::NASM is unavailable: OpenH264 and libaom are built without assembly"
+            echo "::error::Select main for a build-only run, or a v0.6.0-sun.N tag for release builds"
+            exit 1
+          fi
+          if [[ ! "$tag" =~ ^v0\.6\.0-sun\.[1-9][0-9]?$ ]]; then
+            echo "::error::Expected v0.6.0-sun.N"
+            exit 1
+          fi
+          version="${tag#v}"
+          node .github/scripts/set-version.mjs "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check update signing configuration
+        env:
+          HAS_UPDATE_PRIVATE_KEY: ${{ secrets.AIRHAND_UPDATE_PRIVATE_KEY != '' }}
+        run: |
+          if [[ ( -n "$AIRHAND_UPDATE_PUBLIC_KEY" && "$HAS_UPDATE_PRIVATE_KEY" != true ) ||
+                ( -z "$AIRHAND_UPDATE_PUBLIC_KEY" && "$HAS_UPDATE_PRIVATE_KEY" == true ) ]]; then
+            echo "::error::Set both AIRHAND_UPDATE_PUBLIC_KEY and AIRHAND_UPDATE_PRIVATE_KEY, or neither"
+            exit 1
           fi
 
-      - name: Set version
-        run: node .github/scripts/set-version.mjs "$VERSION"
-
-      # 打包之前 tauri build 会下载手柄驱动 usbip-win2 的安装程序、核对 SHA-256，打进安装包（tauri.windows.conf.json 的
-      # beforeBundleCommand，见 client/src-tauri/windows/usbip/README.md）；CI 里下载不了就失败
-      - name: Build
-        working-directory: client
+      - name: Check release scripts
         run: |
-          npm ci --no-audit --no-fund
-          npm test
-          npx tauri build -- --locked
+          node .github/scripts/sign-update.mjs check
+          node --test .github/scripts/*.test.mjs
 
-      - name: Collect
-        run: |
-          mkdir -p dist
-          cp client/src-tauri/target/release/bundle/nsis/*-setup.exe "dist/Airhand_${VERSION}_windows-x64-setup.exe"
-          ls -l dist
+      - uses: dtolnay/rust-toolchain@1.100.1
+        if: vars.AIRHAND_SERVER != '' || vars.AIRHAND_SERVER_FP != ''
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: windows-x64
-          path: dist/*
-          if-no-files-found: error
+      - name: Validate shipped relay defaults using the client parsers
+        if: vars.AIRHAND_SERVER != '' || vars.AIRHAND_SERVER_FP != ''
+        env:
+          AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
+        run: cargo run --locked -p airhand-link --example check_release_relay
 
-  build-macos:
-    name: macOS arm64
+  windows:
+    name: Windows x64
     needs: prepare
-    if: needs.prepare.outputs.complete != 'true'
-    # 使用 macOS runner 交叉编译 Apple Silicon 版本。
-    runs-on: macos-26-intel
+    runs-on: windows-2025
     timeout-minutes: 120
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v6
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      - name: Install NASM and stock NSIS
+        run: |
+          choco install nasm nsis -y --no-progress
+          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          echo 'C:\Program Files (x86)\NSIS' >> "$GITHUB_PATH"
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      - name: Build and package
+        run: |
+          node packaging/windows/test.mjs
+          cargo build --locked --release --manifest-path desktop/Cargo.toml
+          node packaging/windows/build.mjs
+          mv "dist/Airhand_${VERSION}_x64-setup.exe" "dist/Airhand_${VERSION}_windows-x64-setup.exe"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: dist/Airhand_${{ env.VERSION }}_windows-x64-setup.exe
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS arm64
+    needs: prepare
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
       - name: Select Xcode
         run: |
-          preferred="/Applications/Xcode_${XCODE_VERSION}.app"
-          if [[ -d "$preferred/Contents/Developer" ]]; then
-            sudo xcode-select -s "$preferred"
-          else
-            echo "::warning::Xcode $XCODE_VERSION is unavailable; using the runner default"
-          fi
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
           xcodebuild -version
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
 
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: client/package-lock.json
+          package-manager-cache: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: aarch64-apple-darwin
 
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
-      # CI=true 时 Tauri 打 dmg 跳过 Finder 排版（CI 里没有图形会话）
-      - name: Build arm64
-        working-directory: client
+      - name: Build and package
         run: |
-          npm ci --no-audit --no-fund
-          npx tauri build --target aarch64-apple-darwin -- --locked
-
-      - name: Collect
-        run: |
-          mkdir -p dist
-          cp client/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-arm64.dmg"
-          ls -l dist
+          cargo build --locked --release --manifest-path desktop/Cargo.toml --target aarch64-apple-darwin
+          bash packaging/macos/build.sh aarch64-apple-darwin
 
       - uses: actions/upload-artifact@v7
         with:
           name: unsigned-macos
           retention-days: 1
-          path: dist/*
+          path: dist/Airhand_${{ env.VERSION }}_macos-arm64.dmg
           if-no-files-found: error
 
   macos:
-    name: Sign and verify macOS DMGs
+    name: Sign and verify macOS arm64
     needs: [prepare, build-macos]
-    if: >-
-      always() && !cancelled() &&
-      (needs.build-macos.result == 'success' ||
-       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     environment: macos-signing
-    runs-on: macos-26-intel
+    runs-on: xcode-27
     timeout-minutes: 15
     env:
-      VERSION: ${{ needs.prepare.outputs.version || '0.4.4-sun.19' }}
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+
       - uses: actions/download-artifact@v8
-        if: github.event_name != 'workflow_dispatch'
         with:
           name: unsigned-macos
           path: input
-      - name: Fetch known release for manual signing test
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download "v$VERSION" -p '*.dmg' -D input
-          cd input
-          shasum -a 256 -c <<'SUMS'
-          62e84d98baaf24451b24f4a11562ab94bfefee669b66d78e30d6084c313bbf99  Airhand_0.4.4-sun.19_macos-arm64.dmg
-          SUMS
-      - name: Sign with the fixed local identity and verify packaged apps
+
+      - name: Sign with the fixed identity and verify the packaged app
         env:
           MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
           MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
         run: bash .github/scripts/sign-macos.sh
+
       - uses: actions/upload-artifact@v7
         with:
           name: macos
-          path: dist/*.dmg
+          path: dist/Airhand_${{ env.VERSION }}_macos-arm64.dmg
           if-no-files-found: error
-
-  # ───────────── 手机 ─────────────
 
   android:
     name: Android
     needs: prepare
-    if: needs.prepare.outputs.complete != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
+      - name: Check Android signing configuration
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          HAS_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+        run: |
+          if [[ "$HAS_KEYSTORE" != true || "$HAS_ALIAS" != true || "$HAS_PASSWORD" != true ]]; then
+            echo "::error::Set ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS and ANDROID_KEYSTORE_PASSWORD to the existing release keystore"
+            exit 1
+          fi
+
       - uses: actions/checkout@v6
 
       - uses: actions/setup-java@v6
@@ -291,69 +246,35 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
-
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
-
-      - name: Install Android SDK packages
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
-            "platforms;android-35" "build-tools;36.0.0" "ndk;27.2.12479018" > /dev/null
 
       - uses: gradle/actions/setup-gradle@v6
 
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: client/package-lock.json
+          package-manager-cache: false
 
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
-      # help 只解析构建插件，不重复编译 Rust 或打包 APK。
-      - name: Resolve Gradle plugins
-        working-directory: android
-        timeout-minutes: 10
-        run: |
-          set -o pipefail
-          log="$RUNNER_TEMP/gradle-plugins.log"
-          retry_args=()
-          for delay in 0 10 30; do
-            if (( delay > 0 )); then
-              echo "::notice::Retrying Gradle plugin resolution in ${delay}s"
-              sleep "$delay"
-            fi
-            if ./gradlew help --console=plain "${retry_args[@]}" 2>&1 | tee "$log"; then
-              exit 0
-            fi
-            grep -Eiq "could not resolve plugin artifact|could not (GET|HEAD) '?https?://|(connect|read) timed out" "$log" || exit 1
-            retry_args=(--refresh-dependencies --info)
-          done
-          exit 1
+      - name: Prepare cargo-ndk, Android SDK and Gradle plugins
+        timeout-minutes: 20
+        run: bash .github/scripts/setup-android.sh
 
-      - name: Signing key
+      - name: Import the persistent Android signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          missing=()
-          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS; do
-            if [ -z "${!name}" ]; then missing+=("$name"); fi
-          done
-          if ((${#missing[@]})); then
-            echo "::error::Missing required Android signing secrets: ${missing[*]}"
+          umask 077
+          key="$RUNNER_TEMP/release.jks"
+          if ! printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key" || [[ ! -s "$key" ]]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 must contain a valid nonempty keystore"
             exit 1
           fi
-          if ! printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks" || [ ! -s "$RUNNER_TEMP/release.jks" ]; then
-            echo "::error::ANDROID_KEYSTORE_BASE64 is not a valid non-empty keystore"
-            exit 1
-          fi
-          echo "AIRHAND_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          echo "AIRHAND_KEYSTORE=$key" >> "$GITHUB_ENV"
 
       - name: Build
         working-directory: android
@@ -369,32 +290,40 @@ jobs:
         run: |
           mkdir -p dist
           cp android/app/build/outputs/apk/release/*.apk "dist/Airhand_${VERSION}_android.apk"
-          rm -f "$RUNNER_TEMP/release.jks"
-          ls -l dist
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
 
       - uses: actions/upload-artifact@v7
         with:
           name: android
-          path: dist/*
+          path: dist/Airhand_${{ env.VERSION }}_android.apk
           if-no-files-found: error
 
-  # ───────────── 发布 ─────────────
-
   release:
-    name: Publish
+    name: Upload draft or publish stable
+    # Only an explicitly dispatched tag run can make a release public.
+    if: github.event_name == 'push' || inputs.mode == 'publish-stable'
     needs: [prepare, windows, macos, android]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
       GH_REPO: ${{ github.repository }}
+      MODE: ${{ inputs.mode }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
 
       - uses: actions/download-artifact@v8
         with:
@@ -404,8 +333,8 @@ jobs:
 
       - name: Sign desktop and Android update manifest
         env:
-          AIRHAND_UPDATE_PRERELEASE: ${{ github.event.release.prerelease || false }}
           AIRHAND_UPDATE_PRIVATE_KEY: ${{ secrets.AIRHAND_UPDATE_PRIVATE_KEY }}
+          AIRHAND_UPDATE_PRERELEASE: "false"
         run: node .github/scripts/sign-update.mjs sign dist
 
       - name: Checksums
@@ -413,41 +342,44 @@ jobs:
         run: |
           files=("Airhand_${VERSION}_windows-x64-setup.exe" "Airhand_${VERSION}_macos-arm64.dmg"
                  "Airhand_${VERSION}_android.apk")
+          if [[ -n "$AIRHAND_UPDATE_PUBLIC_KEY" ]]; then files+=(Airhand-update.json); fi
           for file in "${files[@]}"; do
             test -s "$file" || { echo "::error::Missing or empty artifact: $file"; exit 1; }
           done
-          if [[ -n "$AIRHAND_UPDATE_PUBLIC_KEY" ]]; then files+=(Airhand-update.json); fi
           sha256sum "${files[@]}" > SHA256SUMS.txt
-          cat SHA256SUMS.txt
 
       - name: Release notes
         run: |
-          v="$VERSION"
-          url="https://github.com/$GH_REPO/releases/download/$TAG"
-          link() { echo "[$1]($url/$1)"; }
+          download="https://github.com/$GH_REPO/releases/download/$TAG"
           cat > notes.md <<EOF
           ## Downloads
 
           | Platform | File |
           |---|---|
-          | Windows 10 / 11 (x64) | $(link "Airhand_${v}_windows-x64-setup.exe") |
-          | macOS 13+ (Apple silicon) | $(link "Airhand_${v}_macos-arm64.dmg") |
-          | Android 7+ (phones, tablets, Android TV / Google TV) | $(link "Airhand_${v}_android.apk") |
+          | Windows 10 / 11 (x64) | [Installer]($download/Airhand_${VERSION}_windows-x64-setup.exe) |
+          | macOS 13+ (Apple silicon) | [Disk image]($download/Airhand_${VERSION}_macos-arm64.dmg) |
+          | Android 7+ (phones, tablets and Android TV) | [APK]($download/Airhand_${VERSION}_android.apk) |
 
-          - **macOS**: self-signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
-          - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
-          - Checksums: $(link SHA256SUMS.txt)
-
+          - **macOS**. Install this version from the DMG. The new bundle ID is \`app.airhand.desktop\`; open System Settings and regrant Airhand the permissions you use, such as Accessibility and Screen Recording. The DMG is self-signed and may require manual Gatekeeper approval.
+          - **Android**. The APK uses the persistent release signing key for in-place upgrades from fork releases signed with that key.
+          - **Compatibility**. Back up settings before upgrading. Older profiles and pairings do not migrate automatically. Update the clients, relay and web console together to the 0.6.0 generation.
+          - [SHA-256 checksums]($download/SHA256SUMS.txt)
           EOF
 
-      # 先建草稿、传完文件再公开，订阅者不会看到缺文件的 Release；重新运行时覆盖已有的文件
-      - name: Publish
+      - name: Upload assets and publish only on explicit request
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view "$TAG" > /dev/null 2>&1; then
+          if state="$(gh release view "$TAG" --json isDraft --jq .isDraft)"; then
+            if [[ "$state" != true ]]; then
+              echo "::error::$TAG already has a public release"
+              exit 1
+            fi
+          else
             gh release create "$TAG" --draft --verify-tag --title "Airhand $TAG" \
               --notes-file notes.md --generate-notes
           fi
           gh release upload "$TAG" dist/* --clobber
-          if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]; then
+          if [[ "$MODE" == publish-stable ]]; then
             gh release edit "$TAG" --draft=false --prerelease=false --latest
           fi

@@ -22,11 +22,11 @@
 
 ## 本机 Mac 覆盖升级
 
-- 在这台 Mac 上为本机安装构建时，在 Tauri build 参数中追加 `--config "$HOME/.config/airhand/tauri.local-signing.json"`。它引用钥匙串里固定的本地代码签名证书。
-- 覆盖前用 `codesign -d -r-` 核对新包与已安装 Airhand.app 的 designated requirement 相同，并用 `codesign --verify --deep --strict` 验证新包。首次从 ad-hoc 迁移后，由用户给新身份授权一次。
+- 0.6 起通过 `cargo build --locked --release --manifest-path desktop/Cargo.toml` 和 `packaging/macos/build.sh` 构建，在覆盖前用钥匙串中固定的本地代码签名证书为原生应用签名并保留 entitlements。
+- 覆盖前用 `codesign -d -r-` 核对 designated requirement，并用 `codesign --verify --deep --strict` 验证新包。0.5 的 `app.airhand.client` 和 0.6 的 `app.airhand.desktop` 是不同的应用身份，首次迁移由用户给新身份授权。
 
 ## Fork 版本
 
-遵循仓库根目录 VERSIONING.md：整个项目使用 0.5.7-sun.N，同一修改的跨平台构建和验收沿用同一个 N。
+遵循仓库根目录 VERSIONING.md：整个项目使用 0.6.0-sun.N，同一修改的跨平台构建和验收沿用同一个 N。
 
 - 通过 SSH 静默覆盖更新 Windows 后，按登录用户和 Session ID 检查普通 AirHand 托盘进程，并与 --service 和 --agent 区分。如果升级前托盘在运行，升级后应在同一交互用户会话恢复。用 Windows 文件复制 → Mac 访达 ⌘V 和双端文件哈希验收剪贴板。

@@ -1,7 +1,7 @@
 import XCTest
 @testable import Airhand
 
-/// 检查更新选版本的规则（和桌面版 client/src-tauri/src/update/mod.rs、Android 的 UpdateCheckTest 是同一套）
+/// 检查更新选版本的规则（和桌面版 desktop/updater/src/runtime/tests.rs、Android 的 UpdateCheckTest 是同一套）
 final class UpdateTests: XCTestCase {
     private let repo = "sqlpxc/airhand"
 
@@ -51,6 +51,15 @@ final class UpdateTests: XCTestCase {
         XCTAssertNil(picked(list, .stable, "0.4.1-rc.4"))
     }
 
+    func testStableChannelUsesGitHubStatusForForkRevisions() {
+        let releases = [
+            release("v0.6.0-sun.24", prerelease: false),
+            release("v0.6.0-sun.25", prerelease: true),
+            release("v0.6.1-rc.1", prerelease: false),
+        ]
+        XCTAssertEqual(picked(releases, .stable, "0.5.7-sun.22"), "0.6.0-sun.24")
+    }
+
     func testPrereleaseChannelTakesTheNewest() {
         XCTAssertEqual(picked(list, .prerelease, "0.4.0"), "0.4.1-rc.10")
         XCTAssertNil(picked(list, .prerelease, "0.4.1-rc.10"))
@@ -88,7 +97,7 @@ final class UpdateTests: XCTestCase {
         for bad in ["", "airhand", "/airhand", "sqlpxc/", "a/b/c", "a b/c"] { XCTAssertFalse(UpdateCheck.validRepo(bad), bad) }
     }
 
-    /// 更新的设置：默认正式版、自动检查；旧的设置文件里没有也读得出；认不出来的通道当作正式版
+    /// 更新的设置：默认正式版、自动检查；认不出来的通道当作正式版
     func testSettings() throws {
         let def = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
         XCTAssertEqual(def.updateChannel, "stable")

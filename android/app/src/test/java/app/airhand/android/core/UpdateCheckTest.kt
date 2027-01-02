@@ -11,7 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-/** 自动更新选版本的规则（和桌面版 client/src-tauri/src/update/mod.rs 的测试是同一套） */
+/** 自动更新选版本的规则（和桌面版 desktop/updater/src/runtime/tests.rs 的测试是同一套） */
 class UpdateCheckTest {
     private val repo = "sqlpxc/airhand"
 
@@ -73,6 +73,15 @@ class UpdateCheckTest {
         assertNull(picked(list(), UpdateChannel.STABLE, "0.4.0"))
         // 装着预发布版、换回了正式版：不降级
         assertNull(picked(list(), UpdateChannel.STABLE, "0.4.1-rc.4"))
+    }
+
+    @Test
+    fun stableChannelUsesGitHubStatusForForkRevisions() {
+        val releases = JSONArray()
+            .put(release("v0.6.0-sun.24", false))
+            .put(release("v0.6.0-sun.25", true))
+            .put(release("v0.6.1-rc.1", false))
+        assertEquals("0.6.0-sun.24", picked(releases, UpdateChannel.STABLE, "0.5.7-sun.22"))
     }
 
     @Test

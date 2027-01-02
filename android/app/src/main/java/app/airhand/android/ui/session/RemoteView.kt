@@ -64,10 +64,9 @@ import kotlin.math.sign
 class RemoteView(context: Context, private val host: Host) : FrameLayout(context), SurfaceHolder.Callback {
 
     interface Host {
-        fun onSurface(surface: Surface?)
+        fun onSurface(surface: Surface?, width: Int, height: Int)
 
-        /** 画面放大了 / 缩回去了：整个画面现在显示多大（本机像素），用来向对方要更清楚的画面 */
-        fun onZoom(zoomed: Boolean, shownW: Float, shownH: Float)
+        fun onViewport(width: Int, height: Int, zoom: Float, fit: Boolean)
         fun onInput(events: List<Any>, now: Boolean)
         fun onToggleKeyboard()
         fun onMouseMoved(mouse: VirtualMouse)
@@ -102,8 +101,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
                 smooth.cancel()
                 gestures.cancel()
                 game.releaseAll()
-                host.keyboard.releaseKeys()
-                imeBypass.clear()
+                releaseHardwareKeys()
                 mouseButtons = 0
                 hiddenWhilePressed = false
                 showCursor = false
@@ -228,15 +226,23 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     internal val videoSurface = _videoSurface.asStateFlow()
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        host.onSurface(holder.surface)
         _videoSurface.value = holder.surface
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        // 创建后也会调用一次。这里报告的是缓冲区尺寸，不是缩放后的视图尺寸。
+        host.onSurface(holder.surface, width, height)
+    }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         _videoSurface.value = null
-        host.onSurface(null)
+        host.onSurface(null, 0, 0)
+    }
+
+    /** RIV 在原始画布上合成，再由 SurfaceView 一次缩放到 content。直出视频由 MediaCodec 管理缓冲区。 */
+    internal fun setRivBufferSize(size: Pair<Int, Int>?) {
+        if (size == null) surfaceView.holder.setSizeFromLayout()
+        else surfaceView.holder.setFixedSize(size.first, size.second)
     }
 
     fun setVideoSize(w: Int, h: Int) {
@@ -264,7 +270,11 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     /** 画面恢复为没有放大时的样子（按 [scaleMode]） */
     fun fit() {
-        if (videoW == 0 || videoH == 0 || width == 0 || height == 0) return
+        if (width == 0 || height == 0) return
+        if (videoW == 0 || videoH == 0) {
+            host.onViewport(width, height, 1f, scaleMode == ScaleMode.FIT)
+            return
+        }
         if (scaleMode == ScaleMode.AUTO) {
             val frame = tvCrop.frame(videoW, videoH, width, height)
             content.set(frame.left, frame.top, frame.left + frame.width, frame.top + frame.height)
@@ -423,7 +433,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         surfaceView.translationX = content.left
         surfaceView.translationY = content.top
         overlay.invalidate()
-        host.onZoom(zoomed, content.width(), content.height())
+        // 键盘只平移画面；传完整视图尺寸，避免每次输入都重建编码器。
+        host.onViewport(width, height, if (zoomed) rel else 1f, scaleMode == ScaleMode.FIT)
     }
 
     // ───────────────────────────── 指针 ─────────────────────────────
@@ -474,7 +485,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
      * 按着键（外接鼠标的键、触摸拖动）期间被控端隐藏过光标：松开之前一直当作隐藏。这是防御性的：万一转视角时
      * 光标隐藏 / 出现来回跳（被控端的检测抖动、个别游戏自己在闪），跟着它改回发位置，视角会乱跳，外接鼠标也来回
      * 抓住、放开。实际游戏里还没见过这样跳（以前魔兽世界里的反复锁定是控制台把按着的键当成了松开，见
-     * client/src/lib/input.ts 的 buttonsAfter）。代价：游戏在按着键时真的把光标显示出来，要等松开才改回发位置
+     * web/ui/src/lib/input.ts 的 buttonsAfter）。代价：游戏在按着键时真的把光标显示出来，要等松开才改回发位置
      */
     private var hiddenWhilePressed = false
 
@@ -941,17 +952,18 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
         // 拿到焦点才能抓住鼠标（失去焦点时系统自己会放开）
         updateCapture()
+        shortcutCapture?.focus(hasWindowFocus && topResumed)
         // 菜单、通知栏、切到后台：游戏按键按着的都松开（手指的抬起不一定会送到这里），切换着的也松开，
         // 不然角色会一直走下去；外接键盘按着的键也一样
         if (!hasWindowFocus) {
             smooth.cancel()
             game.releaseAll()
-            host.keyboard.releaseKeys()
-            imeBypass.clear()
+            releaseHardwareKeys()
         }
     }
 
     override fun onDetachedFromWindow() {
+        shortcutCapture?.focus(false)
         smooth.cancel()
         gestures.cancel()
         game.releaseAll()
@@ -975,20 +987,38 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         return host.keyboard.key(e)
     }
 
-    /** 外接键盘在输入法之前发的按键 */
-    private val imeBypass = ImeBypass()
-
-    /** 输入法之前：Ctrl / ⌘ 的组合键先发，抬起跟着按下走（见 [ImeBypass]） */
-    override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
-        val down = event.action == KeyEvent.ACTION_DOWN
-        if (!down && event.action != KeyEvent.ACTION_UP) return super.onKeyPreIme(keyCode, event)
-        val shortcut = event.isCtrlPressed || event.isMetaPressed || keyCode in SHORTCUT_MODIFIERS
-        if (imeBypass.early(keyCode, down, shortcut) && hardwareKey(event)) {
-            if (down) imeBypass.sent(keyCode, event.repeatCount)
-            return true
+    /** Android 10 以前同一时间只会有一个 Activity 处于 RESUMED。 */
+    internal var topResumed = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+        set(value) {
+            field = value
+            shortcutCapture?.focus(value && hasWindowFocus())
         }
-        return super.onKeyPreIme(keyCode, event)
+
+    /** 只在会话可操作且处于前台时安装。窗口失焦要同步停用，不能等到 Compose 下一帧。 */
+    internal var shortcutCapture: ShortcutCapture? = null
+        set(value) {
+            field?.focus(false)
+            field = value
+            value?.focus(hasWindowFocus() && topResumed)
+        }
+
+    internal fun releaseHardwareKeys(device: Int? = null) {
+        host.keyboard.releaseKeys(device)
+        if (device == null) imeBypass.clear() else imeBypass.removeDevice(device)
     }
+
+    private val imeBypass = ShortcutKeys()
+
+    /** 无障碍服务和窗口共用同一份按键归属，避免在第二处拦走第一次给了输入法的按键的重复或抬起。 */
+    internal fun beforeIme(event: KeyEvent): Boolean = imeBypass.handle(
+        event.deviceId, event.keyCode, event.action, event.repeatCount, event.metaState,
+        system = shortcutCapture?.active == true,
+    ) {
+        hardwareKey(event)
+    }
+
+    override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean =
+        beforeIme(event) || super.onKeyPreIme(keyCode, event)
 
     /** 外接键盘（连上之前、断线时）和软键盘发来的按键：原样发过去（返回、音量键留给本机） */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
@@ -1014,11 +1044,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         private val LOCAL_KEYS = setOf(
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE,
             KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_APP_SWITCH,
-        )
-
-        /** 在输入法之前发的修饰键（见 [onKeyPreIme]） */
-        private val SHORTCUT_MODIFIERS = setOf(
-            KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT, KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT,
         )
     }
 }

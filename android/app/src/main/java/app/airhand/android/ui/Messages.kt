@@ -4,7 +4,9 @@ import android.content.Context
 import android.text.format.DateUtils
 import androidx.annotation.StringRes
 import app.airhand.android.R
+import app.airhand.android.controller.RemoteMic
 import app.airhand.android.core.GamepadSupport
+import app.airhand.android.core.MicState
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
@@ -58,6 +60,28 @@ object Messages {
         ).joinToString(" · ").ifBlank { null }
     }
 
+    internal fun micHint(ctx: Context, mic: RemoteMic.Status): String {
+        val res = when (mic.failure) {
+            RemoteMic.Failure.DENIED -> R.string.mic_denied
+            RemoteMic.Failure.NO_ENCODER -> R.string.mic_no_encoder
+            RemoteMic.Failure.RECORDING -> R.string.mic_record_failed
+            RemoteMic.Failure.REMOTE, null -> when (mic.host) {
+                MicState.READY -> when {
+                    mic.failure != null -> R.string.mic_stopped
+                    mic.live -> R.string.mic_live
+                    mic.enabled -> R.string.mic_starting
+                    else -> R.string.mic_desc
+                }
+                MicState.PREPARING -> R.string.mic_preparing
+                MicState.BUSY -> R.string.mic_busy
+                MicState.NO_DRIVER -> R.string.mic_no_driver
+                MicState.FAILED -> if (mic.detail.isNullOrBlank()) R.string.mic_unavailable else R.string.mic_failed
+                MicState.UNSUPPORTED -> R.string.mic_unavailable
+            }
+        }
+        return ctx.getString(res, mic.detail.orEmpty())
+    }
+
     /** 对方能不能接手柄、为什么不能（和控制台的 gamepadHint 一样）：怎么装驱动、给权限按对方的平台说 */
     fun gamepadHint(ctx: Context, state: GamepadSupport, os: OsKind, detail: String?): String = when (state) {
         GamepadSupport.READY -> ctx.getString(R.string.gamepad_ready)
@@ -84,6 +108,7 @@ object Messages {
         "serverLost" -> R.string.problem_server_lost
         "notConnected" -> R.string.problem_not_connected
         "invalidCode" -> R.string.problem_invalid_code
+        "invalidLanAddress" -> R.string.lan_invalid_address
         "codeNotFound" -> R.string.problem_code_not_found
         "rateLimited" -> R.string.problem_rate_limited
         "hostBusy" -> R.string.problem_host_busy
@@ -113,9 +138,12 @@ object Messages {
         else -> null
     }
 
-    /** 远程终端开不了的原因（Rust 的 `TermError`，不认识的当作 unavailable），带 `detail` 的用 `%1$s` 显示它 */
+    /** 远程终端开不了的原因（本地超时或 Rust 的 `TermError`），不认识的当作 unavailable。 */
     @StringRes
     fun termErrorRes(error: String): Int = when (error) {
+        "listTimeout" -> R.string.terminal_error_list_timeout
+        "openTimeout" -> R.string.terminal_error_open_timeout
+        "openInterrupted" -> R.string.terminal_error_open_interrupted
         "noUser" -> R.string.terminal_error_no_user
         "tooMany" -> R.string.terminal_error_too_many
         "expired" -> R.string.terminal_error_expired

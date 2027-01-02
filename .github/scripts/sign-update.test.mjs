@@ -31,15 +31,17 @@ test("release metadata and every installer are covered by the signature", () => 
   assert.throws(() => manifest(repo, "1.2.3", privateKey, () => Buffer.alloc(0)));
 });
 
-test("sun revisions sign the three fork installers and follow the GitHub release channel", () => {
-  const version = "0.5.7-sun.22";
-  const signed = JSON.parse(manifest(repo, version, privateKey, asset).payload);
-  assert.equal(signed.prerelease, false);
-  assert.deepEqual(Object.keys(signed.assets), [
-    "windows-x64-setup.exe", "macos-arm64.dmg", "android.apk",
-  ].map(name => `Airhand_${version}_${name}`));
-  assert.equal(JSON.parse(manifest(repo, version, privateKey, asset, true).payload).prerelease, true);
-  assert.throws(() => manifest(repo, "0.5.7-sun.0", privateKey, asset));
+test("fork manifests only sign shipped installers and use the release channel", () => {
+  const version = "0.6.0-sun.24";
+  const candidate = JSON.parse(manifest(repo, version, privateKey, asset, true).payload);
+  const stable = JSON.parse(manifest(repo, version, privateKey, asset).payload);
+  assert.deepEqual(Object.keys(candidate.assets), [
+    `Airhand_${version}_windows-x64-setup.exe`, `Airhand_${version}_macos-arm64.dmg`,
+    `Airhand_${version}_android.apk`,
+  ]);
+  assert.deepEqual(candidate.assets, stable.assets);
+  assert.equal(candidate.prerelease, true);
+  assert.equal(stable.prerelease, false);
 });
 
 test("release CLI: unsigned builds, mismatched keys and signing with a new key", (t) => {

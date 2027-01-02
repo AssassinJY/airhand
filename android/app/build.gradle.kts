@@ -3,13 +3,29 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// 产品版本与桌面客户端一致（client/src-tauri/tauri.conf.json）；发布时 CI 按 tag 改写（.github/scripts/set-version.mjs）
-val appVersion = "0.5.7-sun.23"
+// 产品版本与桌面客户端一致（desktop/Cargo.toml）；发布时 CI 按 tag 改写（.github/scripts/set-version.mjs）
+val appVersion = "0.6.0-sun.24"
 
-// 0.5.7 正式版的 Android versionCode 是 50799，fork 的每次修改在此基础上递增。
-val appVersionCode = 50799 + requireNotNull(
-    Regex("""0\.5\.7-sun\.([1-9]\d*)""").matchEntire(appVersion)
-).groupValues[1].toInt()
+/**
+ * versionCode 由版本号算出：主版本 × 1000000 + 次版本 × 10000 + 修订号 × 100 + 后缀（rc.N → N，正式版 → 99）。
+ * 例：0.4.0-rc.1 → 40001，0.4.0 → 40099，0.4.1 → 40199。只增不减，rc 总比同版本的正式版小，
+ * 装了 rc 的设备可以直接升级到正式版。fork 的 sun.N 使用 99 + N，沿用旧版计数。
+ */
+val appVersionCode: Int = run {
+    val m = requireNotNull(Regex("""(\d+)\.(\d+)\.(\d+)(?:-(rc|sun)\.(\d+))?""").matchEntire(appVersion)) {
+        "appVersion must be X.Y.Z, X.Y.Z-rc.N, or X.Y.Z-sun.N, got $appVersion"
+    }
+    val (major, minor, patch, channel, revision) = m.destructured
+    val suffix = when (channel) {
+        "rc" -> revision.toInt().also { require(it in 1..98) }
+        "sun" -> 99 + revision.toInt().also { require(it in 1..99) }
+        else -> 99
+    }
+    require(minor.toInt() <= 99 && patch.toInt() <= 99) {
+        "appVersion $appVersion is out of range for versionCode: minor and patch go up to 99"
+    }
+    major.toInt() * 1_000_000 + minor.toInt() * 10_000 + patch.toInt() * 100 + suffix
+}
 
 /** 构建参数：先找 Gradle 属性（-Pairhand.server=...），再找环境变量（AIRHAND_SERVER） */
 fun setting(prop: String, env: String): String? =
@@ -49,7 +65,9 @@ val keystore = setting("airhand.keystore", "AIRHAND_KEYSTORE")?.let { file(it) }
 
 android {
     namespace = "app.airhand.android"
-    compileSdk = 35
+    compileSdk {
+        version = release(36) { minorApiLevel = 1 }
+    }
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
@@ -182,6 +200,9 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons)
+    // 本地解码摄像头画面和生成二维码，不依赖 Play 服务或首次联网下载模型。
+    implementation(libs.zxing.embedded)
+    implementation(libs.zxing.core)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import UIKit
 
-// 检查更新（iOS）：从 GitHub Releases 查新版本，规则和桌面版（client/src-tauri/src/update/）、Android（core/Update.kt）一样：
+// 检查更新（iOS）：从 GitHub Releases 查新版本，规则和桌面版（desktop/updater/src/runtime.rs）、Android（core/Update.kt）一样：
 //
 // * 更新源：构建时的 AIRHAND_UPDATE_REPO（Info.plist 的 AirhandUpdateRepo）。发布流程设成仓库自己；
 //   自己构建、没有设置的不检查更新（发布的 IPA 里编译进去的是发布者的中转服务器）；
@@ -96,7 +96,9 @@ enum UpdateCheck {
         var best: (AppVersion, UpdateRelease)?
         for r in releases where !r.bool("draft") {
             guard let tag = r.str("tag_name"), tag.hasPrefix("v"), let v = AppVersion(tag) else { continue }
-            let pre = r.bool("prerelease") || v.prerelease
+            let forkRevision = v.pre.count == 2 && v.pre[0] == "sun" &&
+                v.pre[1].first.map { $0 != "0" } == true && v.pre[1].allSatisfy { $0.isASCII && $0.isNumber }
+            let pre = r.bool("prerelease") || (v.prerelease && !forkRevision)
             if (channel == .stable && pre) || v <= current { continue }
             if let b = best, v <= b.0 { continue }
             let name = "Airhand_\(v)_\(suffix)"

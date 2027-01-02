@@ -18,13 +18,12 @@ function publicKey(key) {
 }
 
 export function manifest(repo, version, privateKey, readAsset, prerelease = false) {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !/^\d+\.\d+\.\d+(-rc\.\d+|-sun\.[1-9]\d*)?$/.test(version)) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !/^\d+\.\d+\.\d+(-(rc|sun)\.[1-9]\d?)?$/.test(version)) {
     throw new Error("Invalid update repository or version");
   }
   const assets = {};
-  // Fork releases ship Windows, macOS arm64, and Android.
   const targets = version.includes("-sun.")
-    ? platforms.filter(p => !p.startsWith("linux-") && p !== "macos-x64.dmg")
+    ? ["windows-x64-setup.exe", "macos-arm64.dmg", "android.apk"]
     : platforms;
   for (const platform of targets) {
     const name = `Airhand_${version}_${platform}`;

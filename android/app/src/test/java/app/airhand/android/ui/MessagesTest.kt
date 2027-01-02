@@ -2,6 +2,7 @@ package app.airhand.android.ui
 
 import app.airhand.android.R
 import app.airhand.android.core.Codec
+import app.airhand.android.core.MicState
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
@@ -19,7 +20,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * 文案：Rust 端每一种问题 / 提示在 Android 上都有文字（Rust 只传类型，文字全在界面这边），
- * 中英文的词条和参数一致。与桌面控制台的 client/tests/i18n.test.ts 是同一个检查。
+ * 中英文的词条和参数一致。与网页控制台的 web/ui/tests/i18n.test.ts 是同一个检查。
  */
 class MessagesTest {
     /** 仓库根目录（build.gradle.kts 传进来；直接在 android/app 下运行时退回相对路径） */
@@ -185,6 +186,7 @@ class MessagesTest {
     @Test
     fun systemActionsAndPlatformsMatchRust() {
         val proto = "crates/airhand-proto/src/session.rs"
+        assertEquals(rustOpenEnumNames(proto, "MicState"), MicState.entries.map { it.wire })
         assertEquals(
             "SystemAction 和 Rust 不一致（Rust 新增的操作要在 core/Model.kt 和 actionLabel 里补上）",
             rustOpenEnumNames(proto, "SystemAction"),
@@ -206,6 +208,15 @@ class MessagesTest {
                 assertNotNull("$lang 缺少系统操作 ${a.wire} 的文案 $name", s.strings[name])
             }
         }
+    }
+
+    @Test
+    fun terminalTimeoutsHaveLocalizedMessages() {
+        for ((error, res) in listOf("listTimeout" to R.string.terminal_error_list_timeout, "openTimeout" to R.string.terminal_error_open_timeout)) {
+            assertEquals(res, Messages.termErrorRes(error))
+            checkText(res, error, false)
+        }
+        assertEquals(R.string.terminal_error_unavailable, Messages.termErrorRes("future"))
     }
 
     @Test
