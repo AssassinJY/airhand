@@ -15,6 +15,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 APP_ID = "app.airhand.desktop"
+MACOS_ID = "app.airhand.client"  # Required by the installed 0.5 updater.
 
 
 def prepare_build(root, platform):
@@ -123,7 +124,10 @@ fi""")
 
     def test_macos_identity_and_permissions(self):
         info = plistlib.loads((ROOT / "packaging/macos/Info.plist").read_bytes())
-        self.assertEqual(info["CFBundleIdentifier"], APP_ID)
+        self.assertEqual(info["CFBundleIdentifier"], MACOS_ID)
+        signer = (ROOT / ".github/scripts/sign-macos.sh").read_text().splitlines()
+        self.assertIn(f"bundle_id={MACOS_ID}", signer)
+        self.assertIn("identity=44293758c02555088674f74aa46d54db85a28a58", signer)
         self.assertEqual(info["CFBundleExecutable"], "airhand")
         self.assertTrue((ROOT / "assets/icons" / info["CFBundleIconFile"]).is_file())
         for key in ["ScreenCapture", "AudioCapture", "Microphone", "Camera", "AppleEvents"]:
@@ -173,7 +177,8 @@ esac""")
 
     def test_application_id_tree(self):
         paths = (ROOT / "crates/airhand-paths/src/lib.rs").read_text(encoding="utf-8")
-        self.assertIn(f'pub const DESKTOP_ID: &str = "{APP_ID}";', paths)
+        self.assertIn(f'#[cfg(target_os = "macos")]\npub const DESKTOP_ID: &str = "{MACOS_ID}";', paths)
+        self.assertIn(f'#[cfg(not(target_os = "macos"))]\npub const DESKTOP_ID: &str = "{APP_ID}";', paths)
         self.assertIn('pub const AWDL_ID: &str = "app.airhand.awdl";', paths)
         helper = (ROOT / "desktop/host/src/awdl/helper.rs").read_text(encoding="utf-8")
         self.assertIn('"/Library/LaunchDaemons/app.airhand.awdl.plist"', helper)

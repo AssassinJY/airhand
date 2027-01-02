@@ -14,5 +14,10 @@ pub use storage::{
     ensure_private_dir, is_link, lock_directory, read_regular, write_atomic, write_new,
 };
 
+// The 0.5 macOS updater checks this ID before replacing the app. Together
+// with the fork's signing certificate it also keeps the same TCC identity.
+#[cfg(target_os = "macos")]
+pub const DESKTOP_ID: &str = "app.airhand.client";
+#[cfg(not(target_os = "macos"))]
 pub const DESKTOP_ID: &str = "app.airhand.desktop";
 pub const AWDL_ID: &str = "app.airhand.awdl";

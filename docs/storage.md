@@ -38,7 +38,7 @@ Linux defaults: `~/.local/share` (data), `~/.config` (config), `~/.cache` (cache
 
 Portable and development builds use the per-user directories above. On Windows, keep service credentials separate from user profiles. See [host settings](usage.md#configuration-file).
 
-Application IDs: desktop `app.airhand.desktop`, Android `app.airhand.android`, iOS `app.airhand.ios`, broadcast extension `app.airhand.ios.broadcast`, macOS AirDrop helper `app.airhand.awdl`.
+Application IDs: macOS `app.airhand.client`, Windows and Linux `app.airhand.desktop`, Android `app.airhand.android`, iOS `app.airhand.ios`, broadcast extension `app.airhand.ios.broadcast`, macOS AirDrop helper `app.airhand.awdl`.
 
 </details>
 

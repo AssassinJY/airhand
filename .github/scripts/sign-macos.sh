@@ -5,7 +5,7 @@ umask 077
 : "${MACOS_P12_BASE64:?}" "${MACOS_P12_PASSWORD:?}" "${VERSION:?}" "${RUNNER_TEMP:?}"
 
 [[ "$VERSION" =~ ^0\.6\.0-sun\.[1-9][0-9]*$ ]]
-bundle_id=app.airhand.desktop
+bundle_id=app.airhand.client
 identity=44293758c02555088674f74aa46d54db85a28a58
 expected="designated => identifier \"$bundle_id\" and certificate leaf = H\"$identity\""
 file="Airhand_${VERSION}_macos-arm64.dmg"

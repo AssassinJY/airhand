@@ -38,7 +38,7 @@ Linux 默认目录：数据 `~/.local/share`、配置 `~/.config`、缓存 `~/.c
 
 便携版和开发构建使用上表中的用户目录。Windows 上不要把系统服务的凭据复制到用户目录。见[被控端设置](usage.zh-CN.md#配置文件)。
 
-应用标识：桌面端 `app.airhand.desktop`、Android `app.airhand.android`、iOS `app.airhand.ios`、屏幕广播扩展 `app.airhand.ios.broadcast`、macOS 隔空投送助手 `app.airhand.awdl`。
+应用标识：macOS `app.airhand.client`、Windows 和 Linux `app.airhand.desktop`、Android `app.airhand.android`、iOS `app.airhand.ios`、屏幕广播扩展 `app.airhand.ios.broadcast`、macOS 隔空投送助手 `app.airhand.awdl`。
 
 </details>
 
