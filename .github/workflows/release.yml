@@ -1,5 +1,6 @@
 # 推送 v0.6.0-sun.N 构建签名客户端并上传到草稿 Release。
 # 手动运行默认只上传 Actions 构建产物。在同一个 tag 上显式选择 publish-stable 才公开正式版。
+# Mac 签名任务排队失败时，可在 main 选择 sign-macos 并提供原标签构建的运行 ID。
 # Windows x64、macOS arm64 和 Android 的文件名也是客户端查找更新的依据。
 #
 # Actions Variables:
@@ -21,12 +22,16 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Upload Actions artifacts or publish a stable release after upgrade signoff"
+        description: "Build candidate artifacts, sign a previous Mac build, or publish after upgrade signoff"
         type: choice
         options:
           - build
+          - sign-macos
           - publish-stable
         default: build
+      candidate_run:
+        description: "Original tag build run ID for sign-macos"
+        type: string
 
 permissions:
   contents: read
@@ -50,6 +55,7 @@ defaults:
 jobs:
   prepare:
     name: Prepare
+    if: inputs.mode != 'sign-macos'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -194,20 +200,53 @@ jobs:
   macos:
     name: Sign and verify macOS arm64
     needs: [prepare, build-macos]
+    if: >-
+      always() && !cancelled() &&
+      (needs.build-macos.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'sign-macos'))
     environment: macos-signing
-    runs-on: macos-26
+    # Signing and checking the arm64 bundle do not execute its binary.
+    runs-on: macos-26-intel
     timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify the original candidate build
+        if: inputs.mode == 'sign-macos'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CANDIDATE_RUN: ${{ inputs.candidate_run }}
+        run: |
+          [[ "$CANDIDATE_RUN" =~ ^[1-9][0-9]*$ ]]
+          source="$(gh api "repos/$GH_REPO/actions/runs/$CANDIDATE_RUN")"
+          tag="$(jq -er --arg repo "$GH_REPO" '
+            select(.event == "push" and .path == ".github/workflows/release.yml" and
+                   .head_repository.full_name == $repo and .status == "completed") | .head_branch
+          ' <<< "$source")"
+          [[ "$tag" =~ ^v0\.6\.0-sun\.[1-9][0-9]?$ ]]
+          sha="$(jq -er .head_sha <<< "$source")"
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$(git rev-parse "refs/tags/$tag^{commit}")" == "$sha" ]]
+          git merge-base --is-ancestor "$sha" HEAD
+          gh api --paginate "repos/$GH_REPO/actions/runs/$CANDIDATE_RUN/jobs" --jq '.jobs[] | select(.name == "Build macOS arm64" and .conclusion == "success") | .name' |
+            grep -Fx 'Build macOS arm64'
+          echo "VERSION=${tag#v}" >> "$GITHUB_ENV"
 
       - uses: actions/download-artifact@v8
         with:
           name: unsigned-macos
           path: input
+          github-token: ${{ github.token }}
+          run-id: ${{ (inputs.mode == 'sign-macos' && inputs.candidate_run) || github.run_id }}
 
       - name: Sign with the fixed identity and verify the packaged app
         env:
