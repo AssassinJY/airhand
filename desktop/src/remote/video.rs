@@ -14,6 +14,41 @@ pub(super) struct Spotlight {
 }
 
 impl Remote {
+    fn scroll_remote(
+        &mut self,
+        position: Point<Pixels>,
+        delta: Option<ScrollDelta>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !w.is_window_active()
+            || !self.interactive()
+            || self.mouse.paused()
+            || (delta.is_none() && !controls::focused(&self.focus, w))
+            || (delta.is_none() && !self.locked() && !w.is_window_hovered())
+        {
+            self.wheel = Default::default();
+            return;
+        }
+        let Some(sid) = self.sid() else { return };
+        let at = self.pointer_at(position, w);
+        let stream = match at {
+            Some(InputEvent::MouseMove { stream, .. }) => Some(stream),
+            _ if self.locked() => None,
+            _ => {
+                self.wheel = Default::default();
+                return;
+            }
+        };
+        let settings = preferences::wheel(cx).for_platform(self.platform);
+        if let Some(event) = self.wheel.update(sid, stream, settings, delta) {
+            self.input(at.into_iter().chain([event]).collect());
+        }
+        self.wheel.schedule(w, cx, |this, w, cx| {
+            this.scroll_remote(w.mouse_position(), None, w, cx);
+        });
+    }
+
     pub(super) fn clear_video(&mut self, window: &mut Window) {
         self.pan = Default::default();
         self.spotlight.active = None;
@@ -450,6 +485,9 @@ impl Remote {
                 }
             }))
             .on_mouse_exit(cx.listener(|this, _, _, cx| {
+                if !this.locked() {
+                    this.wheel = Default::default();
+                }
                 this.spotlight.hover = None;
                 if this.set_thumbnail_drag_target(None) {
                     cx.notify();
@@ -497,16 +535,8 @@ impl Remote {
                 }
                 this.mouse_button(event.button, event.position, true, w, cx);
             }))
-            .on_scroll(cx.listener(move |this, event: &ScrollEvent, w, _| {
-                if !w.is_window_active() || this.mouse.paused() {
-                    return;
-                }
-                let wheel = input::wheel(event.delta);
-                if this.locked() {
-                    this.input(vec![wheel]);
-                } else if let Some(at) = this.pointer_at(event.position, w) {
-                    this.input(vec![at, wheel]);
-                }
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, w, cx| {
+                this.scroll_remote(event.position, Some(event.delta), w, cx);
             }));
         for button in MouseButton::all() {
             el = el

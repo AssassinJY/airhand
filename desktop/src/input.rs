@@ -485,7 +485,7 @@ fn physical(name: &str) -> Option<(&'static str, bool)> {
     Some((code, false))
 }
 
-pub fn wheel(delta: ScrollDelta) -> InputEvent {
+pub(crate) fn wheel_units(delta: ScrollDelta) -> [f32; 2] {
     // GPUI's positive axes point left/up; the protocol's point right/up.
     // A Windows notch is normally three lines, or 120 protocol units.
     let (x, y, unit) = match delta {
@@ -496,11 +496,12 @@ pub fn wheel(delta: ScrollDelta) -> InputEvent {
         #[cfg(windows)]
         ScrollDelta::Pages(p) => (p.x, p.y, 120.0),
     };
-    let ticks = |d: f32| (d * unit).round().clamp(-32000.0, 32000.0) as i16;
-    InputEvent::Wheel {
-        dx: ticks(-x),
-        dy: ticks(y),
-    }
+    [-x * unit, y * unit]
+}
+
+pub fn wheel(delta: ScrollDelta) -> InputEvent {
+    let [dx, dy] = wheel_units(delta).map(|d| d.round().clamp(-32000.0, 32000.0) as i16);
+    InputEvent::Wheel { dx, dy }
 }
 
 pub fn button(button: GpuiButton, down: bool) -> InputEvent {
@@ -921,6 +922,11 @@ mod tests {
                 dx: -32000,
                 dy: 32000
             }
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            wheel(ScrollDelta::Pages(point(-1.0, 1.0))),
+            InputEvent::Wheel { dx: 120, dy: 120 }
         );
     }
 

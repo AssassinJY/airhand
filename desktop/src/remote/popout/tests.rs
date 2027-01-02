@@ -1,7 +1,7 @@
 use super::{Event, LocalInput, Target, VideoRect, fit};
 use crate::input;
 use airhand_proto::session::{DisplayInfo, InputEvent};
-use gpui_kit::{DevicePixels, Keystroke, Modifiers, MouseButton, ScrollDelta, point, px, size};
+use gpui_kit::{DevicePixels, Keystroke, Modifiers, MouseButton, point, px, size};
 
 fn display(index: u8) -> DisplayInfo {
     DisplayInfo {
@@ -127,7 +127,7 @@ fn clicks_and_wheel_use_the_drawn_stream_and_not_the_toolbar_or_letterbox() {
         x: 0.25,
         y: 0.5,
     };
-    let wheel = ScrollDelta::Lines(point(0., -3.));
+    let wheel = InputEvent::Wheel { dx: 0, dy: -90 };
     let left = MouseButton::Left;
     for outside in [
         point(px(300.), px(13.)),
@@ -137,13 +137,13 @@ fn clicks_and_wheel_use_the_drawn_stream_and_not_the_toolbar_or_letterbox() {
     ] {
         assert!(send(Event::Move(outside)).is_empty());
         assert!(send(Event::Down(outside, left)).is_empty());
-        assert!(send(Event::Scroll(outside, wheel)).is_empty());
+        assert!(send(Event::Scroll(outside, wheel.clone())).is_empty());
         assert!(send(Event::Up(at, left)).is_empty());
     }
     assert_eq!(send(Event::Move(at)), std::slice::from_ref(&position));
     assert_eq!(
-        send(Event::Scroll(at, wheel)),
-        [position.clone(), input::wheel(wheel)]
+        send(Event::Scroll(at, wheel.clone())),
+        [position.clone(), wheel]
     );
     assert_eq!(
         send(Event::Down(at, left)),
@@ -206,7 +206,7 @@ fn only_a_forwarded_drag_consults_siblings_and_focus_loss_forgets_it() {
         Event::Move(outside),
         Event::Down(outside, left),
         Event::Up(outside, left),
-        Event::Scroll(outside, ScrollDelta::Lines(point(0., -1.))),
+        Event::Scroll(outside, InputEvent::Wheel { dx: 0, dy: -40 }),
         Event::Down(start, left),
         Event::Move(start),
     ] {
@@ -233,7 +233,7 @@ fn neither_view_only_nor_an_undrawn_frame_can_start_an_interaction() {
             Event::Modifiers(key.modifiers),
             Event::Down(at, MouseButton::Right),
             Event::Move(at),
-            Event::Scroll(at, ScrollDelta::Lines(point(0., 3.))),
+            Event::Scroll(at, InputEvent::Wheel { dx: 0, dy: 120 }),
         ] {
             assert!(
                 input

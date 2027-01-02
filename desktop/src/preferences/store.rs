@@ -12,7 +12,10 @@ use tokio::sync::{oneshot, watch};
 
 use super::{Appearance, MultiDisplayLayout};
 use crate::input::mapping::Keymaps;
-use crate::{remote::Toolbar, ui::SavedSize};
+use crate::{
+    remote::{Toolbar, WheelSettings},
+    ui::SavedSize,
+};
 
 const SETTINGS: &str = "settings.json";
 const WINDOW: &str = "window.json";
@@ -85,6 +88,8 @@ pub(super) struct Settings {
     pub toolbar: Toolbar,
     #[serde(default)]
     pub multi_display_layout: MultiDisplayLayout,
+    #[serde(default)]
+    pub wheel: WheelSettings,
 }
 
 impl Settings {
@@ -97,6 +102,7 @@ impl Settings {
             },
             toolbar: Toolbar::default(),
             multi_display_layout: MultiDisplayLayout::default(),
+            wheel: WheelSettings::default(),
         }
     }
 
@@ -194,7 +200,14 @@ fn remove(path: &Path) -> Result<()> {
 pub(super) fn reset(paths: &DesktopPaths) -> Result<Settings> {
     let dir = &paths.preferences;
     let _guard = lock_directory(dir)?;
-    let defaults = Settings::defaults();
+    let defaults = Settings {
+        wheel: current(dir)
+            .ok()
+            .flatten()
+            .map(|s| s.wheel)
+            .unwrap_or_default(),
+        ..Settings::defaults()
+    };
     defaults.save(dir)?;
     remove(&dir.join(WINDOW))?;
     Ok(defaults)
@@ -310,7 +323,15 @@ mod tests {
         assert!(!settings.appearance.reduce_motion);
         assert_ne!(settings.toolbar, Toolbar::default());
         assert_eq!(settings.multi_display_layout, MultiDisplayLayout::Tiled);
+        assert_eq!(settings.wheel, WheelSettings::default());
         assert_eq!(fs::read(&file).unwrap(), saved);
+        let wheel = WheelSettings {
+            speed: 135,
+            reverse: false,
+            smooth: true,
+        };
+        edit(&p, |s| s.wheel = wheel).unwrap();
+        assert_eq!(load_or_create(&p).unwrap().wheel, wheel);
         for layout in [MultiDisplayLayout::Stage, MultiDisplayLayout::Focus] {
             edit(&p, |s| s.multi_display_layout = layout).unwrap();
             assert_eq!(load_or_create(&p).unwrap().multi_display_layout, layout);
@@ -334,6 +355,7 @@ mod tests {
         assert_eq!(settings.appearance.theme, Theme::System);
         assert_eq!(settings.toolbar, Toolbar::default());
         assert_eq!(settings.multi_display_layout, MultiDisplayLayout::Tiled);
+        assert_eq!(settings.wheel, wheel);
         assert!(!p.preferences.join(WINDOW).exists());
         for file in untouched {
             assert_eq!(fs::read(file).unwrap(), b"keep");

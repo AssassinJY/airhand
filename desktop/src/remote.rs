@@ -45,7 +45,9 @@ use toolbar::Panel;
 pub(crate) use toolbar::Toolbar;
 mod tools;
 mod video;
+mod wheel;
 use layout::{DisplayMap, Tiles, VideoRect, hit_test};
+pub(crate) use wheel::WheelSettings;
 
 // A deliberate switch to a *different* Airhand window ends clipboard sharing.
 // Switching to Explorer/Finder must still allow the actual file copy/paste.
@@ -100,6 +102,7 @@ pub struct Remote {
     keyboard: Keyboard,
     cursor: cursor::Cursor,
     mouse: mouse::Mouse,
+    wheel: wheel::Wheel,
     screens: DisplayMap,
     popouts: popout::Popouts,
     drag_client: Option<drag::Client>,
@@ -242,6 +245,7 @@ impl Remote {
             pan: Default::default(),
             keyboard: Keyboard::default(),
             cursor: Default::default(),
+            wheel: Default::default(),
             screens: DisplayMap::default(),
             popouts: Default::default(),
             drag_client: drag::Client::new(window),
@@ -855,6 +859,7 @@ impl Remote {
     }
 
     fn release(&mut self) {
+        self.wheel = Default::default();
         self.pan.stop();
         self.cursor.cancel();
         if let Some(sid) = self.sid()

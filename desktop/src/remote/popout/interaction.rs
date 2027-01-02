@@ -10,7 +10,7 @@ pub(super) enum Event<'a> {
     Move(Point<Pixels>),
     Down(Point<Pixels>, MouseButton),
     Up(Point<Pixels>, MouseButton),
-    Scroll(Point<Pixels>, ScrollDelta),
+    Scroll(Point<Pixels>, InputEvent),
 }
 
 #[derive(Default)]
@@ -72,8 +72,8 @@ impl LocalInput {
                 .or_else(|| if self.dragging() { drag(point) } else { None })
                 .into_iter()
                 .collect(),
-            Event::Scroll(point, delta) => match self.position(rect, stream, point) {
-                Some(at) => vec![at, input::wheel(delta)],
+            Event::Scroll(point, wheel) => match self.position(rect, stream, point) {
+                Some(at) => vec![at, wheel],
                 None => Vec::new(),
             },
             Event::Down(point, button) => {

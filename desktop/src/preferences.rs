@@ -22,7 +22,10 @@ use crate::input::mapping::Keymaps;
 use crate::ui::{
     SavedSize, apply_theme, capsule, column, field, icon, note, row, section, segment, tr,
 };
-use crate::{remote::Toolbar, shell::Shell};
+use crate::{
+    remote::{Toolbar, WheelSettings},
+    shell::Shell,
+};
 use std::sync::Arc;
 
 pub(crate) struct Shortcuts(pub Arc<Keymaps>);
@@ -73,6 +76,8 @@ struct State {
     worker: Worker,
     appearance: Appearance,
     multi_display_layout: MultiDisplayLayout,
+    wheel: WheelSettings,
+    wheel_unsaved: bool,
     unsaved: bool,
     size: Option<SavedSize>,
     generation: u64,
@@ -81,6 +86,7 @@ struct State {
     appearance_save: Option<Task<()>>,
     toolbar_save: Option<Task<()>>,
     layout_save: Option<Task<()>>,
+    wheel_save: Option<Task<()>>,
 }
 
 impl Global for State {}
@@ -121,6 +127,8 @@ impl Worker {
                     worker: self,
                     appearance: saved.appearance,
                     multi_display_layout: saved.multi_display_layout,
+                    wheel: saved.wheel,
+                    wheel_unsaved: false,
                     unsaved,
                     size,
                     generation: 0,
@@ -128,6 +136,7 @@ impl Worker {
                     appearance_save: None,
                     toolbar_save: None,
                     layout_save: None,
+                    wheel_save: None,
                 });
                 saved.appearance.apply(cx);
                 ready(cx);
@@ -178,6 +187,31 @@ pub fn resetting(cx: &App) -> bool {
 
 pub(crate) fn multi_display_layout(cx: &App) -> MultiDisplayLayout {
     cx.global::<State>().multi_display_layout
+}
+
+pub(crate) fn wheel(cx: &App) -> WheelSettings {
+    cx.global::<State>().wheel
+}
+
+fn change_wheel(edit: impl FnOnce(&mut WheelSettings), cx: &mut App) {
+    let state = cx.global_mut::<State>();
+    if state.resetting {
+        return;
+    }
+    edit(&mut state.wheel);
+    let wheel = state.wheel;
+    let save = state
+        .worker
+        .submit(move |paths| store::edit(paths, |settings| settings.wheel = wheel));
+    let feedback = cx.spawn(async move |cx| {
+        let unsaved = !matches!(save.await, Ok(Ok(())));
+        cx.update(|cx| {
+            cx.global_mut::<State>().wheel_unsaved = unsaved;
+            cx.refresh_windows();
+        });
+    });
+    cx.global_mut::<State>().wheel_save = Some(feedback);
+    cx.refresh_windows();
 }
 
 pub(crate) fn save_multi_display_layout(
@@ -239,8 +273,11 @@ pub fn reset(cx: &mut App) -> Task<Result<()>> {
             state.appearance_save = None;
             state.toolbar_save = None;
             state.layout_save = None;
+            state.wheel_save = None;
             state.appearance = defaults.appearance;
             state.multi_display_layout = defaults.multi_display_layout;
+            state.wheel = defaults.wheel;
+            state.wheel_unsaved = false;
             state.unsaved = false;
             state.size = None;
             cx.set_global(defaults.toolbar);
@@ -361,6 +398,90 @@ impl Preferences {
                 )
             })
     }
+
+    fn scrolling(&self, cx: &App) -> Option<Div> {
+        if !WheelSettings::ADJUSTABLE {
+            return None;
+        }
+        let wheel = wheel(cx);
+        let speed = wheel
+            .speed
+            .clamp(WheelSettings::MIN_SPEED, WheelSettings::MAX_SPEED);
+        let disabled = resetting(cx);
+        let mut amount = capsule();
+        for (id, symbol, label, change, at_limit) in [
+            (
+                "wheel-slower",
+                "minus",
+                tr("降低滚轮速度", "Decrease scroll speed"),
+                -5,
+                speed == WheelSettings::MIN_SPEED,
+            ),
+            (
+                "wheel-faster",
+                "plus",
+                tr("提高滚轮速度", "Increase scroll speed"),
+                5,
+                speed == WheelSettings::MAX_SPEED,
+            ),
+        ] {
+            amount = amount.child(
+                segment(id, "", false)
+                    .icon(icon(symbol, 14.))
+                    .accessibility_label(label)
+                    .disabled(disabled || at_limit)
+                    .on_click(move |_, _, cx| {
+                        change_wheel(
+                            |wheel| {
+                                wheel.speed = (i32::from(wheel.speed) + change).clamp(
+                                    i32::from(WheelSettings::MIN_SPEED),
+                                    i32::from(WheelSettings::MAX_SPEED),
+                                ) as u16;
+                            },
+                            cx,
+                        )
+                    }),
+            );
+        }
+        let mut card = section("mouse", tr("远程滚轮", "Remote scrolling")).child(setting(
+            tr("滚轮速度", "Scroll speed"),
+            row().gap_2().child(format!("{speed}%")).child(amount),
+        ));
+        if cfg!(windows) {
+            let reverse = tr("反向滚动", "Reverse scrolling");
+            let smooth = tr("平滑滚动", "Smooth scrolling");
+            card = card
+                .child(note(tr(
+                    "以下选项用于控制 Mac 时。",
+                    "These options apply when controlling a Mac.",
+                )))
+                .child(setting(
+                    reverse,
+                    Switch::new("wheel-reverse")
+                        .checked(wheel.reverse)
+                        .disabled(disabled)
+                        .accessibility_label(reverse)
+                        .on_change(|v, _, cx| change_wheel(|wheel| wheel.reverse = *v, cx)),
+                ))
+                .child(setting(
+                    smooth,
+                    Switch::new("wheel-smooth")
+                        .checked(wheel.smooth)
+                        .disabled(disabled)
+                        .accessibility_label(smooth)
+                        .on_change(|v, _, cx| change_wheel(|wheel| wheel.smooth = *v, cx)),
+                ));
+        }
+        Some(card.when(cx.global::<State>().wheel_unsaved, |card| {
+            card.child(
+                note(tr(
+                    "无法保存滚轮设置，更改仅本次有效。",
+                    "Couldn’t save scroll settings. Changes apply until you quit.",
+                ))
+                .text_color(cx.theme().danger),
+            )
+        }))
+    }
 }
 
 impl Render for Preferences {
@@ -377,6 +498,7 @@ impl Render for Preferences {
             .flex_none()
             .gap_4()
             .child(general)
+            .children(self.scrolling(cx))
             .children(updates)
     }
 }

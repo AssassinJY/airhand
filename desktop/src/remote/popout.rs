@@ -331,6 +331,7 @@ struct Popout {
     revealed: bool,
     focus: FocusHandle,
     input: LocalInput,
+    wheel: wheel::Wheel,
     sync_caps: bool,
     shortcut_target: airhand_profile::ShortcutMode,
     cursor: cursor::Cursor,
@@ -482,6 +483,7 @@ impl Popout {
             revealed: false,
             focus,
             input: LocalInput::default(),
+            wheel: Default::default(),
             sync_caps,
             shortcut_target,
             cursor,
@@ -510,6 +512,7 @@ impl Popout {
     }
 
     fn release(&mut self, cx: &App) {
+        self.wheel = Default::default();
         self.cursor.cancel();
         let events = self.input.release();
         if !events.is_empty()
@@ -573,6 +576,40 @@ impl Popout {
 
     fn shortcut_wake(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.send(Event::Shortcuts, w, cx);
+    }
+
+    fn scroll_remote(
+        &mut self,
+        position: Point<Pixels>,
+        delta: Option<ScrollDelta>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = &self.source.target;
+        let settings = self.source.remote.upgrade().and_then(|owner| {
+            let remote = owner.read(cx);
+            (controls::focused(&self.focus, w)
+                && (delta.is_some() || w.is_window_hovered())
+                && self.mode == Mode::Control
+                && self.source.mode(remote) == Some(Mode::Control)
+                && self.rect.is_some_and(|rect| {
+                    self.input.position(rect, target.stream, position).is_some()
+                }))
+            .then(|| preferences::wheel(cx).for_platform(remote.platform))
+        });
+        let Some(settings) = settings else {
+            self.wheel = Default::default();
+            return;
+        };
+        if let Some(event) = self
+            .wheel
+            .update(target.sid, Some(target.stream), settings, delta)
+        {
+            self.send(Event::Scroll(position, event), w, cx);
+        }
+        self.wheel.schedule(w, cx, |this, w, cx| {
+            this.scroll_remote(w.mouse_position(), None, w, cx);
+        });
     }
 
     fn send(&mut self, event: Event<'_>, w: &Window, cx: &mut Context<Self>) {
@@ -918,7 +955,7 @@ impl Render for Popout {
                 this.send(Event::Down(e.position, e.button), w, cx);
             }))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, w, cx| {
-                this.send(Event::Scroll(e.position, e.delta), w, cx);
+                this.scroll_remote(e.position, Some(e.delta), w, cx);
             }));
         for button in MouseButton::all() {
             let up = |this: &mut Self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>| {
@@ -945,6 +982,9 @@ impl Render for Popout {
             video
                 .id("popout-video")
                 .on_hover(cx.listener(|this, hovered: &bool, w, cx| {
+                    if !*hovered {
+                        this.wheel = Default::default();
+                    }
                     this.cursor.hovered = *hovered;
                     this.refresh_cursor(w, cx);
                 }));
