@@ -26,7 +26,7 @@ The same program is both the **host** (the device being controlled) and the **co
 Join the [Airhand Discord community](https://discord.gg/HJrPpkHB92) to share tips, ask questions or report issues.
 
 > [!IMPORTANT]
-> **Before installing [Airhand 0.6](https://github.com/sqlpxc/airhand/releases), we recommend [backing up your data](docs/storage.md) and [uninstalling the previous version](docs/usage.md#uninstalling).** On Android and iOS, deleting the app also removes your settings, saved devices and control codes.
+> **Before upgrading from AirHand 0.5, back up your data.** Keep the previous installation in place when testing an in-app upgrade from this fork. On Android and iOS, deleting the app also removes your settings, saved devices and control codes. [Storage and backups](docs/storage.md)
 >
 > Back up the previous installation, then test the candidate with matching 0.6 clients, relay and web console. The desktop installers can import an installed fork 0.5 profile for the original user and relay. The macOS fork keeps its prior application ID and signing certificate.
 

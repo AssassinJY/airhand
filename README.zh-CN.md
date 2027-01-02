@@ -26,7 +26,7 @@ Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件
 欢迎加入 [Airhand Discord 交流频道](https://discord.gg/HJrPpkHB92)，分享使用经验、提问或反馈问题。
 
 > [!IMPORTANT]
-> **安装 [Airhand 0.6](https://github.com/sqlpxc/airhand/releases) 前，建议先[备份数据](docs/storage.zh-CN.md)，再[卸载旧版](docs/usage.zh-CN.md#卸载)。** 在 Android 和 iOS 上，删除应用会同时清除本机设置、已保存的设备和控制码。
+> **从 AirHand 0.5 升级前请备份数据。** 验证 fork 的应用内覆盖更新时，请保留现有安装。Android 和 iOS 卸载应用会同时清除本机设置、已保存的设备和控制码。[存储与备份](docs/storage.zh-CN.md)
 >
 > 请备份旧版，再用同一版本的 0.6 客户端、中转和网页控制台验收候选版。桌面安装包可从原用户的旧版 fork 导入可识别的设置和配对。macOS fork 沿用旧版应用标识和签名证书。
 
